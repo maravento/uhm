@@ -299,6 +299,7 @@ else
     api_base_url="$UNIFI_CONTROLLER_URL/proxy/network/api/s/$UNIFI_SITE"
 fi
 
+# Session headers reach curl through stdin, so they never appear in its argv
 api_get() {
     local raw_response http_code response_body
     local tls_opts=(-k)
@@ -306,9 +307,8 @@ api_get() {
     raw_response=$(curl -s "${tls_opts[@]}" -X GET \
         --connect-timeout 10 --max-time 30 \
         -w "\n__CODE__:%{http_code}" \
-        -H "X-CSRF-Token: $csrf_token" \
-        -H "Cookie: $session_cookie" \
-        "$api_base_url/$1")
+        -H @- \
+        "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
     http_code=$(echo "$raw_response" | grep '__CODE__:' | cut -d: -f2 | tr -d '\r\n')
     response_body=$(echo "$raw_response" | grep -v '__CODE__:')
     if [[ "$http_code" == "401" ]]; then
@@ -317,9 +317,8 @@ api_get() {
         raw_response=$(curl -s "${tls_opts[@]}" -X GET \
             --connect-timeout 10 --max-time 30 \
             -w "\n__CODE__:%{http_code}" \
-            -H "X-CSRF-Token: $csrf_token" \
-            -H "Cookie: $session_cookie" \
-            "$api_base_url/$1")
+            -H @- \
+            "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
         response_body=$(echo "$raw_response" | grep -v '__CODE__:')
     fi
     echo "$response_body"
@@ -332,11 +331,10 @@ api_post() {
     raw_response=$(curl -s "${tls_opts[@]}" -X POST \
         --connect-timeout 10 --max-time 30 \
         -w "\n__CODE__:%{http_code}" \
-        -H "X-CSRF-Token: $csrf_token" \
-        -H "Cookie: $session_cookie" \
+        -H @- \
         -H "Content-Type: application/json" \
         -d "$2" \
-        "$api_base_url/$1")
+        "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
     http_code=$(echo "$raw_response" | grep '__CODE__:' | cut -d: -f2 | tr -d '\r\n')
     if [[ "$http_code" == "401" ]]; then
         log "INFO: session expired, re-authenticating" >&2
@@ -344,11 +342,10 @@ api_post() {
         raw_response=$(curl -s "${tls_opts[@]}" -X POST \
             --connect-timeout 10 --max-time 30 \
             -w "\n__CODE__:%{http_code}" \
-            -H "X-CSRF-Token: $csrf_token" \
-            -H "Cookie: $session_cookie" \
+            -H @- \
             -H "Content-Type: application/json" \
             -d "$2" \
-            "$api_base_url/$1")
+            "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
     fi
     echo "$raw_response" | grep -v '__CODE__:'
 }
@@ -418,7 +415,7 @@ log_only "INFO: stat/voucher -> $voucher_rc ($voucher_count entries)"
 # Live UniFi state for one MAC: essid, authorized, is_guest (from stat/sta)
 # and voucher_code (from stat/guest, if present). Direct source of truth for
 # whether the AP holds this client at the captive portal -- independent of
-# the local ACL files (see the MANAGED MACS note in uhmd.sh).
+# the local ACL files (see MANAGED MAC AUTHORIZATION in uhmd.sh).
 print_mac_status() {
     local mac_addr="$1"
     local sta_row
@@ -498,7 +495,7 @@ interactive_delete_unused() {
                 (.code // "N/A"),
                 (((.duration // 0) / 60 | floor | tostring) + "h"),
                 ("quota=" + ((.quota // 0) | tostring)),
-                (if .create_time then (.create_time | strftime("%Y-%m-%d %H:%M:%S")) else "N/A" end)
+                (if .create_time then (.create_time | localtime | strftime("%Y-%m-%d %H:%M:%S")) else "N/A" end)
               ]
             | join(" ")
         ' 2>/dev/null)
@@ -588,7 +585,7 @@ interactive_forget_no_voucher() {
         ' 2>/dev/null | head -1)
         last_seen=$(echo "$all_users_json" | jq -r --arg m "$mac_addr" '
             .data[] | select((.mac | ascii_downcase) == $m)
-            | if .last_seen then (.last_seen | strftime("%Y-%m-%d %H:%M:%S")) else "N/A" end
+            | if .last_seen then (.last_seen | localtime | strftime("%Y-%m-%d %H:%M:%S")) else "N/A" end
         ' 2>/dev/null | head -1)
         printf " %-20s %-25s last_seen=%s\n" "$mac_addr" "$client_name" "$last_seen"
     done
@@ -657,7 +654,7 @@ interactive_delete_expired() {
                 (.code // "N/A"),
                 (((.duration // 0) / 60 | floor | tostring) + "h"),
                 ("used=" + ((.used // 0) | tostring)),
-                (if .end_time then (.end_time | strftime("%Y-%m-%d %H:%M:%S")) else "N/A" end)
+                (if .end_time then (.end_time | localtime | strftime("%Y-%m-%d %H:%M:%S")) else "N/A" end)
               ]
             | join(" ")
         ' 2>/dev/null)
@@ -738,7 +735,7 @@ remove_voucher_local_mac() (
     fi
     is_managed_mac "$mac_addr" && return 0
     if [[ ! -f "$UHM_MACAUTH" || -L "$UHM_MACAUTH" ]]; then
-        log "WARNING: invalid uhm-auth.txt -alert"
+        log "WARNING: uhm-auth.txt is not a regular file -alert"
         return 1
     fi
     local_tmp=$(mktemp "${UHM_MACAUTH}.XXXXXX") || {
@@ -909,7 +906,7 @@ interactive_revoke_by_code() {
             | jq -r '.meta.rc // "error"' 2>/dev/null)
         [ "$delete_rc" = "ok" ] \
             && log "INFO: Deleted voucher: $target_code" \
-            || { log "WARNING: delete voucher failed: (rc=$delete_rc) -alert"; delete_failed=1; }
+            || { log "WARNING: voucher $target_code not deleted (rc=$delete_rc) -alert"; delete_failed=1; }
     else
         log "INFO: voucher $target_code not found, proceeding with cleanup"
     fi
@@ -917,7 +914,7 @@ interactive_revoke_by_code() {
     local cleanup_failed=$delete_failed local_cleanup_done=0
     for mac_addr in "${all_macs[@]}"; do
         if [[ ! "$mac_addr" =~ $UH_MAC ]]; then
-            log "WARNING: invalid client MAC -alert"
+            log "WARNING: UniFi sent an invalid client MAC -alert"
             cleanup_failed=1
             continue
         fi
@@ -992,9 +989,8 @@ interactive_revoke_by_code() {
     log "INFO: revocation complete for code: $target_code"
 }
 
-# ACTION [5]: FORGET FLAGGED SESSIONS
-# Removes the sessions ToolView's Guest sessions report marks with (!)
-# Same criterion as uhmtool.sh's unifi_guests: active session (end > now) whose
+# ACTION [5]: FORGET NON-VOUCHER SESSIONS
+# Removes every active session (end > now) whose
 # authorized_by is not "voucher", excluding mac-*.txt devices -- those are
 # authorized via authorize-guest by design (authorize_managed_macs in
 # uhmd.sh) and must never be unauthorized/forgotten here. Independent of
@@ -1004,7 +1000,7 @@ interactive_revoke_by_code() {
 interactive_forget_flagged() {
     echo ""
     echo "============================================================================"
-    echo "FORGET SESSIONS MARKED (!) -- authorized_by != voucher, not a managed MAC"
+    echo "FORGET NON-VOUCHER SESSIONS -- not authorized by voucher, not in mac-*.txt"
     echo "============================================================================"
 
     if [[ "$guest_rc" != "ok" ]]; then
@@ -1031,7 +1027,7 @@ interactive_forget_flagged() {
     done)
 
     if [ ${#flagged_sessions[@]} -eq 0 ]; then
-        log "INFO: No sessions marked (!) found"
+        log "INFO: no active non-voucher sessions found"
         return
     fi
 
@@ -1069,7 +1065,7 @@ interactive_forget_flagged() {
             || log "WARNING: Failed to forget: $mac_addr -alert"
     done
 
-    log "INFO: Marked session cleanup finished"
+    log "INFO: non-voucher session cleanup finished"
 }
 
 # ACTION [6]: PURGE EVERYTHING
@@ -1162,6 +1158,7 @@ interactive_purge_all() {
 
     log "INFO: Purge complete"
 }
+
 # SUBMENU: ACTIONS
 # Options that modify vouchers or client history
 actions_menu() {
@@ -1173,7 +1170,7 @@ actions_menu() {
         printf "%-5s%-26s- %s\n" "[2]" "Forget clients no voucher" "never used, not connected now"
         printf "%-5s%-26s- %s\n" "[3]" "Delete expired vouchers" "remove + forget clients"
         printf "%-5s%-26s- %s\n" "[4]" "Revoke by voucher code" "revoke + remove local clients"
-        printf "%-5s%-26s- %s\n" "[5]" "Forget sessions (!)" "unauthorize + forget non-voucher"
+        printf "%-5s%-26s- %s\n" "[5]" "Forget non-voucher" "unauthorize + forget non-voucher"
         printf "%-5s%-26s- %s\n" "[6]" "Purge everything" "DELETE all vouchers + history"
         echo "[b] Back"
         read -rp " Select option [b]: " menu_option

@@ -12,7 +12,7 @@
  *   ?g=log&a=status               uhmd service state
  *   ?g=acl&a=list                 Editable ACL files
  *   ?g=acl&a=read&name=NAME       ACL file content
- *   ?g=acl&a=write&name=NAME      ACL file content (POST body)
+ *   ?g=acl&a=write&name=NAME&hash=HASH  ACL content (POST); HASH from read
  *   ?g=fw&a=read                  Firewall switches
  *   ?g=fw&a=write&key=KEY&value=V Set one switch on or off (POST)
  *   ?g=report&a=mac&q=MAC         Per-MAC report across local sources
@@ -103,7 +103,12 @@ switch ($group . ':' . $action) {
         if (strlen($body) > MAX_BODY_BYTES) {
             fail('content too large', 413);
         }
+        $hash = get_param('hash');
+        if (!preg_match('/^[0-9a-f]{64}$/D', $hash)) {
+            fail('reload the page before saving');
+        }
         $args[] = get_param('name');
+        $args[] = $hash;
         break;
 
     case 'fw:write':

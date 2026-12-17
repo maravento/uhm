@@ -213,6 +213,7 @@ html,body{height:100%;margin:0;background:var(--bg,#fff)}
   <span class="st" id="uhST">--</span>
   <span class="lp" id="uhLP">/var/log/uhm.log</span>
 </div>
+<div class="uh-cbar" id="uhER" role="alert"></div>
 <div class="uh-cbar" id="uhCB"></div>
 <div class="uh-tw" id="uhTW">
   <table><thead><tr><th style="width:145px">Timestamp</th><th style="width:70px">Level</th><th>Message</th></tr></thead><tbody id="uhTB"></tbody></table>
@@ -280,7 +281,7 @@ function ucs(){
 }
 
 window.uhRL=function(){
-  if(loading)return;uhCG(true);loading=true;cP();ALL=[];CUR=[];fOff=0;nrc=0;
+  if(loading)return;uhCG(true);loading=true;document.getElementById('uhER').innerHTML='';cP();ALL=[];CUR=[];fOff=0;nrc=0;
   document.getElementById('uhTB').innerHTML='<tr><td colspan="3" style="text-align:center;padding:40px;color:#90a4ae">Loading...</td></tr>';
   var ln=document.getElementById('uhLn').value;
   function showLoadError(message){
@@ -335,15 +336,19 @@ window.uhCI=function(){PI=parseInt(document.getElementById('uhIv').value);if(liv
 window.uhTG=function(){if(grep)uhCG(false);else uhGS()};
 window.uhGS=function(){
   var q=document.getElementById('uhQ').value.trim();if(!q){uhRL();return}
-  if(loading)return;loading=true;cP();ALL=[];CUR=[];nrc=0;grep=true;
+  if(loading)return;loading=true;cP();ALL=[];CUR=[];nrc=0;grep=true;document.getElementById('uhER').innerHTML='';
   var btn=document.getElementById('uhBG');btn.disabled=true;btn.innerHTML='<span class="uh-sp"></span> Searching...';
   document.getElementById('uhTB').innerHTML='<tr><td colspan="3" style="text-align:center;padding:40px;color:#90a4ae">Searching entire log...</td></tr>';
   fj(API+'?g=log&a=grep&q='+encodeURIComponent(q)).then(function(d){
-    if(d.error){loading=false;rgB();return}ALL=bi(d.rows||[]).reverse();fOff=d.offset||0;
+    if(d.error){searchError(d.error);return}ALL=bi(d.rows||[]).reverse();fOff=d.offset||0;
     document.getElementById('uhGT').textContent=q;document.getElementById('uhGC').textContent=ALL.length;
     document.getElementById('uhGB').style.display='flex';uhAF();ucs();loading=false;sgB();
-  }).catch(function(e){if(e&&e.name==='AbortError')return;loading=false;rgB();grep=false});
+  }).catch(function(e){if(e&&e.name==='AbortError')return;searchError('Could not search the log.')});
 };
+function searchError(message){
+  loading=false;uhCG(false);
+  document.getElementById('uhER').innerHTML='<span class="uh-cp uh-cp-w">'+esc(message)+'</span>';
+}
 function sgB(){var b=document.getElementById('uhBG');b.classList.add('grep-on');b.disabled=false;b.title='Back to live mode';b.innerHTML='&#10005; Live mode'}
 function rgB(){var b=document.getElementById('uhBG');b.classList.remove('grep-on');b.innerHTML='Full log';b.title='Type a term first, then search the log and all its rotations';uhBS()}
 

@@ -43,6 +43,7 @@ log() {
 }
 
 # log file perms (as installed by uhmsetup.sh)
+[ -e "$log_file" ] || touch "$log_file" 2>/dev/null || true
 log_stat=$(stat -c '%U %G %a' "$log_file" 2>/dev/null || true)
 case "$log_stat" in
     ""|"root adm 640"|"root root 640") ;;
@@ -141,7 +142,7 @@ uh_fits() {
 #
 # Held for the rest of the script execution, covering the whole
 # stop->modify->start pydhcpd window, and released automatically on exit.
-# uhmwatch.sh checks script_lock above before restarting pydhcpd.
+# serviceswatch.sh checks script_lock above before restarting pydhcpd.
 cycle_lock="/var/lock/uhmd-cycle.lock"
 exec 201>"$cycle_lock"
 cycle_lock_rc=0
@@ -368,15 +369,12 @@ verify_mac_files() {
     fi
 }
 
-# Normalizes every ACL list file before any parsing happens, then enforces
-# the exact line format for that file. A malformed line there (stray
-# character instead of "#", missing field, garbage MAC/IP) must never be
-# silently skipped or half-applied -- it aborts the whole reload chain with
-# the offending file/line/content, the same fail-safe-abort posture already
-# used for ACL conflict detection.
+# Normalize each ACL file before parsing. Malformed entries in mac-*.txt
+# or uhm-auth.txt abort the reload. In blockdhcp.txt, uhm-grace.txt and
+# uhm-queue.txt, log and remove malformed entries, then continue.
 #
 # Only the two fixed-address lists -- mac-*.txt and uhm-auth.txt -- accept a
-# leading "#" to deactivate an entry (see ACL FORMATS above): they are the
+# leading "#" to deactivate an entry. They are the
 # only lists that ever produce a `host { fixed-address ... }` block in
 # pydhcpd.conf, so "commented out" has a real meaning there (drop the fixed
 # address, fall back to blockdhcp treatment). Every other list already means
@@ -693,13 +691,11 @@ check_duplicate() {
 
 # IP RANGE GUARD
 # Aborts if the configured ranges overlap or fall outside the subnet
-# mac-*.txt IPs are administrator-assigned, with no dedicated range in
-# uhm.env (check README) -- only UHM_INI_RANGE/UHM_END_RANGE (uhm-auth.txt)
-# and SERV_INI_RANGE_BLOCK/SERV_END_RANGE_BLOCK (blockdhcp/uhm-grace pool)
-# are defined there. A mac-*.txt IP landing inside either range is always a
-# misconfiguration, regardless of whether a client currently holds it. This
-# is unrelated to duplicate detection -- kept as its own guard, called
-# alongside check_duplicate but never merged into it.
+# Administrator-assigned mac-*.txt addresses must stay outside both pools.
+# uhm.env defines UHM_INI_RANGE/UHM_END_RANGE for uhm-auth.txt.
+# pydhcp.env defines SERV_INI_RANGE_BLOCK/SERV_END_RANGE_BLOCK for
+# blockdhcp.txt and uhm-grace.txt. Reject overlaps even for unused IPs.
+# Keep this check separate from duplicate detection.
 check_mac_ip_ranges() {
     shopt -s nullglob
     local mac_files=("$ACL_PATH"/mac-*.txt)
@@ -1449,7 +1445,7 @@ drain_lease_queue() {
     before_leases=$(grep -c '^lease ' "$dhcpd_leases" 2>/dev/null) || before_leases=0
     after_leases=$(grep -c '^lease ' "$tmp_file" 2>/dev/null) || after_leases=0
     if (( before_leases - after_leases != removed_count )); then
-        log "INFO: lease count mismatch ($before_leases/$after_leases) -skip"
+        log "INFO: pydhcpd.leases not updated: count differs -skip"
         rm -f "$tmp_file"
         return
     fi

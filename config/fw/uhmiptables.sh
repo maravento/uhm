@@ -406,7 +406,9 @@ netmask_int="${BASH_REMATCH[1]}"
 # ------------------------------------------------------------------------------
 
 # SERVICE PORTS
-# Web ports of other maravento projects, opened to registered devices
+# Change these values if the services listen on other ports
+squid_port=3128
+squid_intercept_port=3129
 proxymon_warn_port=18771
 smbstack_web_port=3092
 
@@ -444,11 +446,6 @@ fi
 # on: limited and hotspot devices browse through Squid; off: direct 80/443
 squid_mode="off"
 fw_on SQUID on && squid_mode="on"
-# Squid default ports, used only when squid_mode is on
-if [[ "$squid_mode" == on ]]; then
-    squid_port="3128"
-    squid_intercept_port="3129"
-fi
 
 # MACPORTS PING
 # on: macports devices can ping any host; off: their ping is dropped
@@ -946,7 +943,7 @@ if [ -n "$mac2ip_rules" ]; then
             { arptables -A INPUT -i "$INTERFACESv4" --source-ip "$arp_ip" ! --source-mac "$arp_mac" -j DROP || true; }
     done
 else
-    log "WARNING: no static DHCP entries in $dhcp_conf -alert"
+    log "WARNING: no static DHCP entries in $(basename "$dhcp_conf") -alert"
 fi
 
 # ------------------------------------------------------------------------------
@@ -1108,7 +1105,7 @@ if fw_on PRINTERS on; then
     iptables -A INPUT -i "$INTERFACESv4" -p udp -m multiport --dports 161,162,3289,3702,3910,3911 -m set --match-set macports src -j ACCEPT
     iptables -A INPUT -i "$INTERFACESv4" -p tcp -m multiport --dports 631,3910,3911,9100 -m set --match-set macports src -j ACCEPT
     iptables -A FORWARD -i "$INTERFACESv4" -o "$INTERFACESv4" -p udp -m multiport --dports 161,162,3289,3910,3911 -m set --match-set macports src -j ACCEPT
-    iptables -A FORWARD -i "$INTERFACESv4" -o "$INTERFACESv4" -p tcp -m multiport --dports 3910,3911,9100 -m set --match-set macports src -j ACCEPT
+    iptables -A FORWARD -i "$INTERFACESv4" -o "$INTERFACESv4" -p tcp -m multiport --dports 631,3910,3911,9100 -m set --match-set macports src -j ACCEPT
 fi
 # STUN/TURN (WebRTC, Teams, Meet, Zoom)
 if fw_on CALLS on; then

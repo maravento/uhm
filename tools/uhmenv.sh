@@ -66,7 +66,7 @@ recover_uhm_expiry() {
 
 uhm_expiry_recovery_message() {
     if [[ -d "$1" ]]; then
-        printf '%s\n' 'uhm-auth.txt is a directory; move it away to resume'
+        printf '%s\n' 'move away the uhm-auth.txt directory'
     else
         printf '%s\n' 'cannot recover expired authorizations'
     fi

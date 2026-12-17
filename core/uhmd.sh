@@ -136,17 +136,18 @@ reload_busy_pending=0
 # Safety-net reload: forces UHM_RELOAD even without an ACL diff,
 # on this cadence, so idle networks still get grace->block promotion and the
 # firewall self-heals without depending on an external cron entry (see
-# check_and_reload_if_changed). Default set in main(), alongside
-# POLL_INTERVAL; overridable via RELOAD_SAFETY_INTERVAL_SECONDS in
-# uhm.env. main() aborts below 3x (UHM_LEASES_TIMEOUT_SECONDS +
-# UHM_IPTABLES_TIMEOUT_SECONDS), never below 600 -- both timeouts are
-# themselves configurable, so the floor is computed, not fixed. The cadence
+# check_and_reload_if_changed). Setup writes POLL_INTERVAL and
+# RELOAD_SAFETY_INTERVAL_SECONDS to uhm.env. Before main(), the daemon
+# requires both keys and checks that the reload interval is at least
+# 3x (UHM_LEASES_TIMEOUT_SECONDS + UHM_IPTABLES_TIMEOUT_SECONDS),
+# never below 600 seconds. Both timeouts are configurable. The cadence
 # is measured from the moment a reload starts, not when it ends, so at the
 # floor the daemon still rests at least twice as long as the slowest reload
 # the timeouts allow. Every reload stops and starts pydhcpd.
 last_reload_epoch=0
 
 token_state_file="/run/uhmd_session"
+boot_mark="/run/uhmd_boot_reload"
 
 # ------------------------------------------------------------------------------
 # FUNCTIONS
@@ -375,7 +376,7 @@ if ! source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../tools/uhmenv.sh"
     log "ERROR: cannot load uhmenv.sh -abort"
     exit 1
 fi
-env_keys='UNIFI_HOTSPOT_ENABLED UHM_ESSID UNIFI_CONTROLLER_URL UNIFI_USERNAME UNIFI_PASSWORD UNIFI_TYPE UNIFI_SITE UNIFI_CERT_PIN SERV_SUBNET SERV_MASK UHM_PATH UHM_INI_RANGE UHM_END_RANGE UHM_RELOAD UHM_GRACE UHM_MACAUTH ACL_BLOCK_FILE ACL_PATH UHM_QUEUE PYDHCPD_LEASES POLL_INTERVAL STARTUP_GRACE_SECONDS RELOAD_SAFETY_INTERVAL_SECONDS AUTHORIZED_LEASE_TIME UHM_LEASES_TIMEOUT_SECONDS UHM_IPTABLES_TIMEOUT_SECONDS UHM_API_TIMEOUT_SECONDS'
+env_keys='WAN_IFACE INTERFACESv4 UNIFI_HOTSPOT_ENABLED UHM_ESSID UNIFI_CONTROLLER_URL UNIFI_USERNAME UNIFI_PASSWORD UNIFI_TYPE UNIFI_SITE UNIFI_CERT_PIN SERV_SUBNET SERV_MASK UHM_PATH UHM_INI_RANGE UHM_END_RANGE UHM_RELOAD UHM_GRACE UHM_MACAUTH ACL_BLOCK_FILE ACL_PATH UHM_QUEUE PYDHCPD_LEASES POLL_INTERVAL STARTUP_GRACE_SECONDS RELOAD_SAFETY_INTERVAL_SECONDS AUTHORIZED_LEASE_TIME UHM_LEASES_TIMEOUT_SECONDS UHM_IPTABLES_TIMEOUT_SECONDS UHM_API_TIMEOUT_SECONDS'
 
 # LOAD
 # pydhcp.env first: it owns the network, ACL and lease values, and is the
@@ -387,7 +388,7 @@ load_uhm_env "$uhm_env" "$env_keys" key || true
 # KEY CHECK
 # Collect every failure first, then decide -- a single abort reports them all
 key_errors=()
-for env_key in ACL_PATH ACL_BLOCK_FILE PYDHCPD_LEASES; do
+for env_key in INTERFACESv4 ACL_PATH ACL_BLOCK_FILE PYDHCPD_LEASES; do
     if ! grep -q "^${env_key}=" "$pydhcp_env"; then
         key_errors+=("$env_key missing line")
     elif [[ -z "${!env_key:-}" ]]; then
@@ -427,7 +428,7 @@ if (( ${#key_errors[@]} > 0 )); then
     log "ERROR: ${#key_errors[@]} key(s) invalid in $(basename "$pydhcp_env") -abort"
     exit 1
 fi
-for env_key in UNIFI_CONTROLLER_URL UNIFI_USERNAME UNIFI_PASSWORD \
+for env_key in WAN_IFACE UNIFI_CONTROLLER_URL UNIFI_USERNAME UNIFI_PASSWORD \
                UHM_PATH UHM_RELOAD UHM_MACAUTH UHM_GRACE UHM_QUEUE; do
     if ! grep -q "^${env_key}=" "$uhm_env"; then
         key_errors+=("$env_key missing line")
@@ -732,13 +733,15 @@ api_get() {
     local header_file
     header_file=$(mktemp) || { log "ERROR: [1/2] cannot create temp file in /tmp"; log "ERROR: [2/2] check space, read-only or immutable -abort"; exit 1; }
 
-    local curl_args=(-s -k -w "\n__CODE__:%{http_code}" -D "$header_file"
-        -H "Cookie: $(session_cookie_name)=${session_token}")
+    # Headers go through stdin so the session never appears in curl's argv
+    local auth_headers curl_args=(-s -k -w "\n__CODE__:%{http_code}" -D "$header_file"
+        -H @-)
     [[ -n "${UNIFI_CERT_PIN:-}" ]] && curl_args+=(--pinnedpubkey "$UNIFI_CERT_PIN")
-    [[ -n "$csrf_token" ]] && curl_args+=(-H "x-csrf-token: $csrf_token")
+    auth_headers="Cookie: $(session_cookie_name)=${session_token}"
+    [[ -n "$csrf_token" ]] && auth_headers+=$'\n'"x-csrf-token: $csrf_token"
 
     local raw_response http_code response_body
-    raw_response=$(curl --max-time "$UHM_API_TIMEOUT_SECONDS" "${curl_args[@]}" "$api_url" 2>/dev/null || true)
+    raw_response=$(curl --max-time "$UHM_API_TIMEOUT_SECONDS" "${curl_args[@]}" "$api_url" <<< "$auth_headers" 2>/dev/null || true)
     http_code=$(echo "$raw_response" | grep '__CODE__:' | cut -d: -f2 | tr -d '\r\n')
     response_body=$(echo "$raw_response" | grep -v '__CODE__:')
     update_session_from_headers "$header_file"
@@ -753,10 +756,11 @@ api_get() {
         fi
         load_session
         curl_args=(-s -k -w "\n__CODE__:%{http_code}" -D "$header_file"
-            -H "Cookie: $(session_cookie_name)=${session_token}")
+            -H @-)
         [[ -n "${UNIFI_CERT_PIN:-}" ]] && curl_args+=(--pinnedpubkey "$UNIFI_CERT_PIN")
-        [[ -n "$csrf_token" ]] && curl_args+=(-H "x-csrf-token: $csrf_token")
-        raw_response=$(curl --max-time "$UHM_API_TIMEOUT_SECONDS" "${curl_args[@]}" "$api_url" 2>/dev/null || true)
+        auth_headers="Cookie: $(session_cookie_name)=${session_token}"
+        [[ -n "$csrf_token" ]] && auth_headers+=$'\n'"x-csrf-token: $csrf_token"
+        raw_response=$(curl --max-time "$UHM_API_TIMEOUT_SECONDS" "${curl_args[@]}" "$api_url" <<< "$auth_headers" 2>/dev/null || true)
         http_code=$(echo "$raw_response" | grep '__CODE__:' | cut -d: -f2 | tr -d '\r\n')
         response_body=$(echo "$raw_response" | grep -v '__CODE__:')
         update_session_from_headers "$header_file"
@@ -785,15 +789,17 @@ api_post() {
     local header_file
     header_file=$(mktemp) || { log "ERROR: [1/2] cannot create temp file in /tmp"; log "ERROR: [2/2] check space, read-only or immutable -abort"; exit 1; }
 
-    local curl_args=(-s -k -w "\n__CODE__:%{http_code}" -D "$header_file"
+    # Headers go through stdin so the session never appears in curl's argv
+    local auth_headers curl_args=(-s -k -w "\n__CODE__:%{http_code}" -D "$header_file"
         -X POST
         -H "Content-Type: application/json"
-        -H "Cookie: $(session_cookie_name)=${session_token}")
+        -H @-)
     [[ -n "${UNIFI_CERT_PIN:-}" ]] && curl_args+=(--pinnedpubkey "$UNIFI_CERT_PIN")
-    [[ -n "$csrf_token" ]] && curl_args+=(-H "x-csrf-token: $csrf_token")
+    auth_headers="Cookie: $(session_cookie_name)=${session_token}"
+    [[ -n "$csrf_token" ]] && auth_headers+=$'\n'"x-csrf-token: $csrf_token"
 
     local raw_response http_code
-    raw_response=$(curl --max-time "$UHM_API_TIMEOUT_SECONDS" "${curl_args[@]}" -d "$login_payload" "$api_url" 2>/dev/null || true)
+    raw_response=$(curl --max-time "$UHM_API_TIMEOUT_SECONDS" "${curl_args[@]}" -d "$login_payload" "$api_url" <<< "$auth_headers" 2>/dev/null || true)
     http_code=$(echo "$raw_response" | grep '__CODE__:' | cut -d: -f2 | tr -d '\r\n')
     update_session_from_headers "$header_file"
 
@@ -809,10 +815,11 @@ api_post() {
         curl_args=(-s -k -w "\n__CODE__:%{http_code}" -D "$header_file"
             -X POST
             -H "Content-Type: application/json"
-            -H "Cookie: $(session_cookie_name)=${session_token}")
+            -H @-)
         [[ -n "${UNIFI_CERT_PIN:-}" ]] && curl_args+=(--pinnedpubkey "$UNIFI_CERT_PIN")
-        [[ -n "$csrf_token" ]] && curl_args+=(-H "x-csrf-token: $csrf_token")
-        raw_response=$(curl --max-time "$UHM_API_TIMEOUT_SECONDS" "${curl_args[@]}" -d "$login_payload" "$api_url" 2>/dev/null || true)
+        auth_headers="Cookie: $(session_cookie_name)=${session_token}"
+        [[ -n "$csrf_token" ]] && auth_headers+=$'\n'"x-csrf-token: $csrf_token"
+        raw_response=$(curl --max-time "$UHM_API_TIMEOUT_SECONDS" "${curl_args[@]}" -d "$login_payload" "$api_url" <<< "$auth_headers" 2>/dev/null || true)
         http_code=$(echo "$raw_response" | grep '__CODE__:' | cut -d: -f2 | tr -d '\r\n')
         update_session_from_headers "$header_file"
     fi
@@ -934,15 +941,9 @@ check_mac_lists_changed() {
 # MANAGED MAC CHECK
 # Answers whether a MAC is listed in any mac-*.txt
 # True if $1 is listed in ANY mac-*.txt, active (a;) or deactivated (#a;).
-# Reads fresh from disk on every call -- this is a narrow, deliberate exception
-# to "uhmd never processes mac-*.txt content" (see MANAGED MACS note
-# above): a managed device can still show up in stat/guest with a live guest
-# authorization that has nothing to do with this daemon (a residual session
-# from before uhmd stopped calling authorize-guest, one granted by hand
-# in UniFi, or a voucher redeemed on that device before it was added to
-# mac-*.txt). That must never be promoted into uhm-auth.txt regardless of
-# what stat/guest reports -- used by process_sessions (step 7) and, as
-# defense-in-depth, kick_newly_authorized (step 10).
+# Read the files on each call. A managed device may still have a voucher
+# session in stat/guest. Keep it out of uhm-auth.txt regardless of its
+# portal status (see MANAGED MAC AUTHORIZATION).
 is_managed_mac() {
     local list_mac="${1,,}" mac_file
     [[ -z "$list_mac" ]] && return 1
@@ -976,11 +977,7 @@ list_managed_macs() {
 # flag in stat/sta -- entirely independent of pydhcpd's fixed-address DHCP
 # bypass or uhmiptables.sh's firewall rules. A mac-*.txt device is still held
 # at the portal by the AP until UniFi itself marks it authorized, no matter
-# how correct its DHCP/firewall state is. This reverses the previous
-# assumption (see the old MANAGED MACS note) that DHCP-level bypass alone was
-# sufficient -- confirmed false by direct stat/sta queries showing
-# is_guest=true/authorized=false for a mac-*.txt device with a fully correct
-# fixed IP.
+# how correct its DHCP/firewall state is.
 #
 # Only acts on a managed MAC currently reported by stat/sta with
 # authorized=false (mirrors is_managed_mac's own on-disk-truth philosophy: no
@@ -1152,7 +1149,7 @@ dedup_mac_lists() {
         local after_lines
         after_lines=$(wc -l < "$tmp_block" 2>/dev/null || echo -1)
         if (( after_lines < 0 )); then
-            log "INFO: blockdhcp update not applied -skip"
+            log "INFO: cannot count blockdhcp.txt, not updated -skip"
             rm -f "$tmp_block"
         else
             if ! mv -fT -- "$tmp_block" "$ACL_BLOCK_FILE"; then
@@ -1227,7 +1224,7 @@ add_mac_to_acl() {
                 log "INFO: end_time update failed for $mac_addr -skip"
                 return 1
             fi
-            log "INFO: end_time $mac_addr $existing_end -> $end_time"
+            log "INFO: $mac_addr now expires $(date -d "@$end_time" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "$end_time")"
         fi
     else
         if ! queue_lease_removal "$mac_addr"; then
@@ -1301,7 +1298,7 @@ clean_expired_macs() (
     local after_count
     after_count=$(grep -c '^#\{0,1\}a;' "$tmp_file" 2>/dev/null); after_count=$(( ${after_count:-0} + 0 ))
     if (( before_count - after_count != moved_count )); then
-        log "INFO: count mismatch ($before_count/$after_count/$moved_count) -skip"
+        log "INFO: uhm-auth.txt not updated: expired count differs -skip"
         recover_uhm_expiry "$UHM_MACAUTH" "$UHM_QUEUE"
         return
     fi
@@ -1320,7 +1317,7 @@ clean_expired_macs() (
         for mac_addr in "${expired_macs[@]}"; do
             if ! grep -qxF -- "$mac_addr" "$queue_tmp" &&
                ! printf '%s\n' "$mac_addr" >> "$queue_tmp"; then
-                log "WARNING: cannot stage lease removal for $mac_addr -alert"
+                log "WARNING: cannot queue lease removal $mac_addr -alert"
                 return 1
             fi
         done
@@ -1439,12 +1436,9 @@ process_new_leases() {
 # STEP 7: PROCESS SESSIONS
 # Turns each authorized portal session into an ACL entry
 # Queries stat/guest. Promotes voucher-authenticated clients to uhm-auth.txt.
-# mac-*.txt devices are never authorized as a UniFi guest by this daemon (see
-# the MANAGED MACS note above), so they never appear here from anything this
-# daemon itself did -- but stat/guest can still report one with a guest
-# authorization from outside this daemon (residual session, manual UniFi
-# authorization, or a voucher redeemed before the device was added to
-# mac-*.txt). is_managed_mac() is the live, on-disk barrier against that.
+# API grants from MANAGED MAC AUTHORIZATION are not voucher sessions.
+# Even with a voucher, devices listed in mac-*.txt stay out of uhm-auth.txt
+# (see MANAGED MAC CHECK).
 # Log lines below do not carry this function's name -- they use short,
 # generic phrasing instead.
 process_sessions() {
@@ -1473,12 +1467,12 @@ process_sessions() {
     while IFS='|' read -r mac_addr end_time api_authorized_by api_voucher_code; do
         [[ -z "$mac_addr" || "$mac_addr" == "null" ]] && continue
         if ! [[ "$mac_addr" =~ $UH_MAC ]]; then
-            log "INFO: malformed MAC from API"
+            log "INFO: UniFi sent an invalid MAC in stat/guest -skip"
             continue
         fi
         [[ -z "$end_time" || "$end_time" == "null" ]] && continue
         if ! [[ "$end_time" =~ $UH_UINT ]] || ! uh_fits "$end_time"; then
-            log "INFO: malformed line $mac_addr -skip"
+            log "INFO: $mac_addr invalid end time in stat/guest -skip"
             continue
         fi
         (( end_time <= now_epoch )) && continue
@@ -1495,11 +1489,7 @@ process_sessions() {
         # even after UniFi auto-purges the voucher on quota exhaustion.
         [[ "$api_authorized_by" != "voucher" ]] && continue
 
-        # No log here, on purpose: uhmd.sh does not process mac-*.txt
-        # (see MANAGED MACS note above) and a managed device having a live
-        # UniFi guest authorization is not this daemon's concern to report --
-        # the only mac-*.txt-related log line this daemon ever produces is
-        # the change-watcher's, when the reload is actually invoked.
+        # Skip managed devices even for voucher sessions (see MANAGED MAC CHECK).
         is_managed_mac "$mac_addr" && continue
 
         grep -qiE "^#[[:space:]]*a;${mac_addr};" "$UHM_MACAUTH" 2>/dev/null && continue
@@ -1960,9 +1950,47 @@ check_interfaces() {
     return 1
 }
 
+list_ipv4_ifaces() {
+    local iface state
+    while read -r iface state; do
+        [ "$state" = UP ] || continue
+        if ip -4 -o addr show dev "$iface" scope global 2>/dev/null \
+            | awk '$4 != "" {found=1} END {exit !found}'; then
+            printf '%s\n' "$iface"
+        fi
+    done < <(list_ifaces)
+}
+
 # ------------------------------------------------------------------------------
 # MAIN
 # ------------------------------------------------------------------------------
+
+# Loads DHCP and the firewall once when the daemon starts
+boot_reload() {
+    # iptables/ipset state does not survive a reboot, but the ACL files
+    # themselves may be unchanged from before it -- check_and_reload_if_changed()
+    # (used inside run_cycle) would then never trigger a reload, leaving the
+    # firewall empty until the next ACL change or the safety-net interval.
+    # Force one reload here, on every daemon start, regardless of ACL state.
+    if ensure_executable "${UHM_RELOAD:-}" "UHM_RELOAD" 750; then
+        log "INFO: startup, invoking uhmreload"
+        local startup_reload_rc=0
+        "$UHM_RELOAD" >/dev/null 2>>"$log_file" || startup_reload_rc=$?
+        if (( startup_reload_rc == 0 )); then
+            last_reload_epoch=$(date +%s)
+            sha256sum < "$UHM_MACAUTH" > "$boot_mark"
+        elif (( startup_reload_rc == 75 )); then
+            reload_busy_pending=1
+            log "INFO: uhmreload busy, retrying next cycle -skip"
+        else
+            log "WARNING: Boot reload failed (exit $startup_reload_rc), check uhm.log -alert"
+            last_reload_epoch=$(date +%s)
+        fi
+    else
+        log "ERROR: UHM_RELOAD file missing or invalid -abort"
+        exit 1
+    fi
+}
 
 # Logs in once and then repeats the cycle every POLL_INTERVAL
 main() {
@@ -1976,6 +2004,20 @@ main() {
 
     if ! check_interfaces; then
         log "WARNING: no operational interface -alert"
+    else
+        local ipv4_attempt=1
+        # The firewall load below needs both interfaces UP with IPv4
+        until [ "$(list_ipv4_ifaces | grep -cxF -e "$WAN_IFACE" -e "$INTERFACESv4")" -eq 2 ]; do
+            if (( ipv4_attempt > 24 )); then
+                log "WARNING: WAN or LAN not UP with IPv4 -alert"
+                break
+            fi
+            if (( ipv4_attempt == 1 )); then
+                log "INFO: waiting for WAN and LAN with IPv4..."
+            fi
+            ipv4_attempt=$((ipv4_attempt + 1))
+            sleep 5
+        done
     fi
 
     # UniFi-OS can take a while to come back up after a reboot -- this host and
@@ -1988,6 +2030,14 @@ main() {
         until unifi_login "quiet"; do
             login_elapsed=$(( $(date +%s) - login_start ))
             if (( login_elapsed >= STARTUP_GRACE_SECONDS )); then
+                # Without UniFi, expiries and the firewall still apply
+                if flock -n 201; then
+                    recover_uhm_expiry "$UHM_MACAUTH" "$UHM_QUEUE" && clean_expired_macs
+                    flock -u 201
+                fi
+                if [[ "$(sha256sum < "$UHM_MACAUTH")" != "$(cat "$boot_mark" 2>/dev/null)" ]]; then
+                    boot_reload
+                fi
                 log "ERROR: no UniFi login in ${STARTUP_GRACE_SECONDS}s -abort"
                 exit 1
             fi
@@ -2017,28 +2067,7 @@ main() {
         done
     fi
 
-    # iptables/ipset state does not survive a reboot, but the ACL files
-    # themselves may be unchanged from before it -- check_and_reload_if_changed()
-    # (used inside run_cycle) would then never trigger a reload, leaving the
-    # firewall empty until the next ACL change or the safety-net interval.
-    # Force one reload here, on every daemon start, regardless of ACL state.
-    if ensure_executable "${UHM_RELOAD:-}" "UHM_RELOAD" 750; then
-        log "INFO: startup, invoking uhmreload"
-        startup_reload_rc=0
-        "$UHM_RELOAD" >/dev/null 2>>"$log_file" || startup_reload_rc=$?
-        if (( startup_reload_rc == 0 )); then
-            last_reload_epoch=$(date +%s)
-        elif (( startup_reload_rc == 75 )); then
-            reload_busy_pending=1
-            log "INFO: uhmreload busy, retrying next cycle -skip"
-        else
-            log "WARNING: Boot reload failed (exit $startup_reload_rc), check uhm.log -alert"
-            last_reload_epoch=$(date +%s)
-        fi
-    else
-        log "ERROR: UHM_RELOAD file missing or invalid -abort"
-        exit 1
-    fi
+    boot_reload
 
     while true; do
         cycle_active=1

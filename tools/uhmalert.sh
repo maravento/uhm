@@ -263,7 +263,7 @@ UHM_ALERT_DEDUP_SECONDS=300
         if ! { mkdir -p "$(dirname "$target_path")" \
             && install -m 644 -o root -g root "$(dirname "$self_path")/uhmenv.sh" "$(dirname "$target_path")/uhmenv.sh" \
             && install -m 750 -o root -g root "$self_path" "$target_path"; }; then
-            log "ERROR: cannot deploy uhmalert to $target_path -abort"
+            log "ERROR: cannot deploy $(basename "$target_path") -abort"
             exit 1
         fi
     fi
@@ -587,7 +587,13 @@ while true; do
                     *" -abort"|*" -alert"|*" -fallback"|*" -skip"|*" -retry"|*" -fixed")
                         dup_text="${dup_text% -*}" ;;
                 esac
-                log "INFO: dup alert (${dedup_window}s): $dup_text -skip"
+                dup_line="INFO: dup alert: $dup_text"
+                if (( ${#dup_line} + 20 <= 80 )); then
+                    log "$dup_line"
+                else
+                    log "INFO: [1/2] dup alert within ${dedup_window}s"
+                    log "INFO: [2/2] $dup_text -skip"
+                fi
                 continue
             fi
             last_generic_msg="$log_msg"

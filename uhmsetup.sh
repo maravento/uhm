@@ -271,7 +271,7 @@ repo_service="${repo_config}/service/uhmd.service"
 # components need at runtime, not just the ones it invokes itself -- so a
 # missing package is reported here instead of failing later in uhmd,
 # uhmhotspot or uhmiptables.
-apt_deps=(python3-yaml curl jq iptables ipset python3 openssl coreutils util-linux iproute2 cron grep sed systemd libc-bin findutils procps logrotate git zip expect gzip diffutils arptables ebtables kmod ulogd2 unbound sudo)
+apt_deps=(python3-yaml curl jq iptables ipset python3 openssl coreutils util-linux iproute2 cron grep sed systemd libc-bin findutils procps logrotate git zip unzip expect gzip diffutils arptables ebtables kmod ulogd2 unbound sudo)
 
 # Output helpers
 log() {
@@ -588,12 +588,15 @@ update_stop_service() {
     case "$state" in
         active|reloading|activating|deactivating) update_services+=("$unit") ;;
         inactive|failed) ;;
-        *) update_error "unexpected service state: $unit ($state)" ;;
+        *)
+            log "ERROR: [1/2] $unit state: $state"
+            update_error "[2/2] unexpected service state"
+            ;;
     esac
     update_stopped_services+=("$unit")
     systemctl stop "$unit" || update_error "cannot stop service: $unit"
     state=$(systemctl show -p ActiveState --value "$unit") || update_error "cannot inspect stopped: $unit"
-    [ "$state" = inactive ] || {
+    [[ "$state" = inactive || "$state" = failed ]] || {
         log "ERROR: [1/2] $unit state: $state"
         update_error "[2/2] $unit did not stop"
     }
@@ -606,7 +609,7 @@ update_wait_jobs() {
     done
     for unit in "${update_stopped_services[@]}"; do
         state=$(systemctl show -p ActiveState --value "$unit") || update_error "cannot inspect stopped: $unit"
-        [ "$state" = inactive ] || update_error "service restarted in update: $unit"
+        [[ "$state" = inactive || "$state" = failed ]] || update_error "service restarted in update: $unit"
     done
 }
 
@@ -627,7 +630,7 @@ update_apply() {
         if [ -z "$source" ]; then
             if [ ! -d "$(dirname "$target")" ]; then
                 install -d -m 755 -o root -g root -- "$(dirname "$target")" \
-                    || update_error "cannot prepare destination parent: $(basename "$target")"
+                    || update_error "cannot create dir for $(basename "$target")"
             fi
             continue
         fi
@@ -725,7 +728,49 @@ cron_d_write() (
 # PROJECT SCHEDULE
 # Publish all tasks defined by this project
 register_project_cron() {
-    cron_d_write "* * * * * root $core_dir/uhmwatch.sh" "@monthly root $uhmbk_script"
+    cron_d_write "@monthly root $uhmbk_script"
+}
+
+# SERVICES WATCHDOG
+# Shared by PyDHCP, Proxymon, SMBStack and UHM, and downloaded from vault.
+# --install keeps the one already present; --update replaces it. A failure
+# never aborts the installer: the project works without the watchdog.
+install_serviceswatch() {
+    local watch_url="https://raw.githubusercontent.com/maravento/vault/refs/heads/master/scripts/bash/serviceswatch.sh"
+    local watch_tmp watch_code watch_rc=0 watch_ok=0
+    if [ "$1" = install ] && [ -f /etc/scr/serviceswatch.sh ] && [ -f /etc/cron.d/serviceswatch ]; then
+        info "serviceswatch already installed"
+        return 0
+    fi
+    if watch_tmp=$(mktemp); then
+        watch_code=$(retry_cmd "download serviceswatch" curl -fsL --connect-timeout 15 --max-time 60 \
+            -w '%{http_code}' -o "$watch_tmp" "$watch_url") || watch_rc=$?
+        # Every attempt prints its code: keep the last one
+        watch_code="${watch_code: -3}"
+        case "${watch_code:-000}" in
+            2*) if (( watch_rc == 0 )); then
+                    log "SAVED: serviceswatch.sh"
+                    if [ "$(head -n 1 "$watch_tmp")" = '#!/bin/bash' ] && bash -n "$watch_tmp" 2>/dev/null \
+                        && bash "$watch_tmp" --install; then
+                        watch_ok=1
+                    fi
+                else
+                    log "PARTIAL: $watch_url"
+                fi ;;
+            000) log "TIMEOUT: $watch_url" ;;
+            5*) log "BUSY: $watch_code $watch_url" ;;
+            404|410) log "BROKEN: $watch_code $watch_url" ;;
+            *) log "HTTP_ERROR: $watch_code $watch_url" ;;
+        esac
+        rm -f -- "$watch_tmp"
+    fi
+    (( watch_ok )) && return 0
+    if [ -f /etc/scr/serviceswatch.sh ]; then
+        warn "serviceswatch not updated, old one kept -alert"
+    else
+        warn "serviceswatch missing; run --update later -alert"
+    fi
+    return 0
 }
 
 confirm() {
@@ -744,7 +789,6 @@ check_repo_files() {
     [[ -r "$repo_service" ]] || { err "[1/2] missing $(basename "$repo_service")"; abort "[2/2] run uhmsetup.sh inside the cloned repo -abort"; }
     [[ -r "${repo_core}/uhmreload.sh" ]] || { err "[1/2] missing core/uhmreload.sh"; abort "[2/2] run uhmsetup.sh inside the cloned repo -abort"; }
     [[ -r "${repo_core}/uhmleases.sh" ]] || { err "[1/2] missing core/uhmleases.sh"; abort "[2/2] run uhmsetup.sh inside the cloned repo -abort"; }
-    [[ -r "${repo_core}/uhmwatch.sh" ]] || { err "[1/2] missing core/uhmwatch.sh"; abort "[2/2] run uhmsetup.sh inside the cloned repo -abort"; }
     [[ -d "$repo_tools" ]] || { err "[1/2] missing tools/ directory"; abort "[2/2] run uhmsetup.sh inside the cloned repo -abort"; }
     [[ -r "${repo_tools}/uhmenv.sh" ]] || { err "[1/2] missing tools/uhmenv.sh"; abort "[2/2] run uhmsetup.sh inside the cloned repo -abort"; }
     [[ -d "$repo_acl" ]] || { err "[1/2] missing acl/ directory"; abort "[2/2] run uhmsetup.sh inside the cloned repo -abort"; }
@@ -1613,16 +1657,14 @@ load_pydhcp_conf() {
     for check_var in SERVER_IP SERV_SUBNET SERV_BROADCAST \
               SERV_INI_RANGE_BLOCK SERV_END_RANGE_BLOCK; do
         [[ "${!check_var:-}" =~ $UH_IPV4 ]] \
-            || { err "[1/2] invalid IPv4 in ${check_var}: '${!check_var:-}'"; abort "[2/2] fix it in $pydhcp_env and retry -abort"; }
+            || { err "[1/2] invalid IPv4 in ${check_var}: '${!check_var:-}'"; abort "[2/2] fix it in pydhcp.env and retry -abort"; }
     done
     [[ "${SERV_MASK:-}" =~ $UH_NETMASK ]] \
-        || { err "[1/2] invalid netmask in SERV_MASK: '${SERV_MASK:-}'"; abort "[2/2] fix it in $pydhcp_env and retry -abort"; }
+        || { err "[1/2] invalid netmask in SERV_MASK: '${SERV_MASK:-}'"; abort "[2/2] fix it in pydhcp.env and retry -abort"; }
     [[ "${SERV_DNS:-}" =~ $UH_DNS ]] \
-        || { err "[1/2] invalid SERV_DNS list: '${SERV_DNS:-}'"; abort "[2/2] fix it in $pydhcp_env and retry -abort"; }
+        || { err "[1/2] invalid SERV_DNS list: '${SERV_DNS:-}'"; abort "[2/2] fix it in pydhcp.env and retry -abort"; }
 }
 
-# INTERACTIVE PROMPTS
-# Ask helpers, each one validating its own answer
 # ACL PREPARATION
 # Canonical block -- copied byte for byte into every script that creates a
 # directory or a list under /etc/acl. Prepare /etc/acl first, then only the
@@ -1688,9 +1730,12 @@ acl_fix_perms() {
     log "INFO: $(basename "$acl_path") perms fixed -fixed"
 }
 
+# INTERACTIVE PROMPTS
+# Ask helpers, each one validating its own answer
 ask() {
     local prompt_text="$1" default_value="$2" target_var="$3" user_answer
-    read -rp " ${prompt_text} [Default: ${default_value}]: " user_answer
+    read -rp " ${prompt_text} [Default: ${default_value}]: " user_answer \
+        || abort "cannot read the answer -abort"
     printf -v "$target_var" '%s' "${user_answer:-$default_value}"
 }
 
@@ -1713,7 +1758,8 @@ uh_fits() {
 ask_number() {
     local prompt_text="$1" default_value="$2" target_var="$3" user_answer
     while true; do
-        read -rp " ${prompt_text} [Default: ${default_value}]: " user_answer
+        read -rp " ${prompt_text} [Default: ${default_value}]: " user_answer \
+            || abort "cannot read the answer -abort"
         user_answer="${user_answer:-$default_value}"
         if [[ "$user_answer" =~ $UH_UINT ]] && uh_fits "$user_answer" && (( user_answer >= 1 )); then
             printf -v "$target_var" '%s' "$user_answer"
@@ -1731,7 +1777,8 @@ ip_le() {
 ask_ip() {
     local prompt_text="$1" default_value="$2" target_var="$3" user_answer
     while true; do
-        read -rp " ${prompt_text} [Default: ${default_value}]: " user_answer
+        read -rp " ${prompt_text} [Default: ${default_value}]: " user_answer \
+            || abort "cannot read the answer -abort"
         user_answer="${user_answer:-$default_value}"
         if [[ "$user_answer" =~ $UH_IPV4 ]]; then
             printf -v "$target_var" '%s' "$user_answer"
@@ -1825,15 +1872,16 @@ fetch_unifi() {
         '{username: env.UH_JQ_USER, password: env.UH_JQ_PASS}')
     cookie_jar=$(mktemp) || { err "[1/2] cannot create temp file in /tmp"; abort "[2/2] check space, read-only or immutable -abort"; }
 
-    curl -sk -c "$cookie_jar" -o /dev/null \
+    local rc=0
+    curl -fsk -c "$cookie_jar" -o /dev/null \
         -X POST "${controller_url}${login_path}" \
         -H "Content-Type: application/json" \
         --data-binary @- \
-        --connect-timeout 5 <<< "$login_payload"
+        --connect-timeout 5 <<< "$login_payload" \
+        && curl -fsk -b "$cookie_jar" "${controller_url}${base_path}/${api_path}" --connect-timeout 5 || rc=$?
 
-    curl -sk -b "$cookie_jar" "${controller_url}${base_path}/${api_path}" --connect-timeout 5
-
-    rm -f "$cookie_jar"
+    rm -f "$cookie_jar" || return 1
+    return "$rc"
 }
 
 hotspot_range_defaults() {
@@ -1879,12 +1927,19 @@ hotspot_range_defaults() {
 # Collects every value uhm.env needs and writes the block
 run_setup_wizard() {
     local cfg_ini_range cfg_end_range cfg_essid
+    local cfg_poll_interval cfg_grace_seconds
     local cfg_unifi_user cfg_unifi_pass cfg_reload_script
     local found_url found_type
-    ask "UniFi admin username" "admin" cfg_unifi_user
     while true; do
-        read -rsp " UniFi admin password: " cfg_unifi_pass; echo ""
-        # load_conf rejects a value that starts or ends with a quote or a
+        ask "UniFi admin username" "admin" cfg_unifi_user
+        [[ "$cfg_unifi_user" == [\"\']* || "$cfg_unifi_user" == *[\"\'] ]] || break
+        info "Username: no quote at either end -retry"
+    done
+    while true; do
+        IFS= read -rsp " UniFi admin password: " cfg_unifi_pass \
+            || abort "cannot read the UniFi password -abort"
+        echo ""
+        # load_uhm_env rejects a value that starts or ends with a quote or a
         # space, so uhmd would abort on every start.
         if [[ "$cfg_unifi_pass" == [\"\'[:space:]]* \
            || "$cfg_unifi_pass" == *[\"\'[:space:]] ]]; then
@@ -1939,7 +1994,14 @@ run_setup_wizard() {
     fi
     local ssid_list=() ssid_config
     ssid_config=$(fetch_unifi "$found_url" "$found_type" "$cfg_unifi_user" "$cfg_unifi_pass" "s/$cfg_site/rest/wlanconf" \
-        | jq -c '[.data[]? | select(.name | type == "string" and length > 0) | {name, is_guest}]' 2>/dev/null)
+        | jq -esc '
+            if length == 1 and .[0].meta.rc == "ok" and (.[0].data | type == "array")
+            then [.[0].data[]
+                | select(.name | type == "string" and length > 0 and (contains("\n") | not))
+                | {name, is_guest}]
+            else error("UniFi")
+            end' 2>/dev/null) \
+        || abort "cannot read the UniFi SSID list -abort"
     mapfile -t ssid_list < <(jq -r '.[] | .name' <<< "$ssid_config")
     if (( ${#ssid_list[@]} == 1 )); then
         cfg_essid="${ssid_list[0]}"
@@ -1966,6 +2028,11 @@ run_setup_wizard() {
     else
         cfg_essid=""
         warn "no SSID found in UniFi; using Manual mode -alert"
+    fi
+    # Same rule as the password: uhmd could not read uhm.env
+    if [[ "$cfg_essid" == [\"\'[:space:]]* || "$cfg_essid" == *[\"\'[:space:]] ]]; then
+        err "[1/2] SSID: $cfg_essid"
+        abort "[2/2] rename it: no quote or space at its ends -abort"
     fi
 
     local cfg_hotspot_enabled=false
@@ -2081,7 +2148,7 @@ run_setup_wizard() {
         umask 077
         local essid_answer user_answer pass_answer url_answer reload_script_answer
         # Written verbatim: uhm.env holds bare KEY=value lines, so a value
-        # never needs escaping and load_conf would read any added backslash
+        # never needs escaping and load_uhm_env would read any added backslash
         # as part of the value.
         essid_answer="$cfg_essid"
         user_answer="$cfg_unifi_user"
@@ -2131,7 +2198,6 @@ POLL_INTERVAL=${cfg_poll_interval}
 STARTUP_GRACE_SECONDS=120
 RELOAD_SAFETY_INTERVAL_SECONDS=3600
 BLOCKDHCP_GRACE_SECONDS=${cfg_grace_seconds}
-RECOVERY_COOLDOWN_SECONDS=600
 
 # Scripts
 UHM_RELOAD=${reload_script_answer}
@@ -2181,21 +2247,14 @@ deploy_directories() {
 deploy_acl_files() {
     # Own data files (uhm-auth.txt, uhm-queue.txt, uhm-grace.txt) --
     # repo ships them as empty templates. Copy once and never overwrite an
-    # existing one, on install or update, so real ACL/voucher/queue data
+    # existing one, during installation, so real ACL/voucher/queue data
     # already on disk is never touched.
-    #
-    # $1: "warn" logs a WARNING per missing file before creating it empty
-    # (used by --update, where a missing ACL file means a partial/broken
-    # install and is worth flagging); default is quiet (used by a fresh
-    # install, where creating them is the expected, normal case).
-    local report_mode="${1:-quiet}"
     local repo_file dest_path
     for repo_file in "${repo_acl}/"*.txt; do
         dest_path="${acl_dir}/$(basename "$repo_file")"
         if [[ -f "$dest_path" ]]; then
             continue
         fi
-        [[ "$report_mode" == "warn" ]] && warn "$(basename "$dest_path") missing -alert"
         install -m 600 -o root -g root "$repo_file" "$dest_path"
     done
     info "ACL data files present in ${acl_dir}"
@@ -2210,11 +2269,6 @@ deploy_scripts() {
     info "updated core/uhmreload.sh"
     install -m 750 -o root -g root "${repo_core}/uhmleases.sh" "${core_dir}/uhmleases.sh"
     info "updated core/uhmleases.sh"
-    # uhmwatch.sh lives under core/ (not tools/) because it is mandatory,
-    # not an optional utility -- deployed explicitly here for that reason,
-    # same as the other three core scripts above.
-    install -m 750 -o root -g root "${repo_core}/uhmwatch.sh" "${core_dir}/uhmwatch.sh"
-    info "updated core/uhmwatch.sh"
     local repo_file
     for repo_file in "${repo_tools}/"*.sh; do
         case "$(basename "$repo_file")" in
@@ -2250,22 +2304,22 @@ deploy_fw_switches() {
 deploy_web_sudo_rule() (
     local sudoers_tmp
     sudoers_tmp=$(mktemp "${sudoers_dest}.XXXXXX") || {
-        warn "uhmweb: cannot prepare sudo rule -alert"
+        err "uhmweb: cannot prepare sudo rule -abort"
         exit 1
     }
     trap 'rm -f -- "$sudoers_tmp"' EXIT
 
     if ! install -m 440 -o root -g root \
         "${repo_uhmweb}/uhmweb.sudoers" "$sudoers_tmp"; then
-        warn "uhmweb: cannot prepare sudo rule -alert"
+        err "uhmweb: cannot prepare sudo rule -abort"
         exit 1
     fi
     if ! visudo -c -f "$sudoers_tmp" &>/dev/null; then
-        warn "uhmweb: sudo check failed; not installed -alert"
+        err "uhmweb: sudo check failed; not installed -abort"
         exit 1
     fi
     if ! mv -fT -- "$sudoers_tmp" "$sudoers_dest"; then
-        warn "uhmweb: cannot install sudo rule -alert"
+        err "uhmweb: cannot install sudo rule -abort"
         exit 1
     fi
 )
@@ -2300,12 +2354,12 @@ install_web() {
     a2ensite uhmweb &>/dev/null || true
 
     if ! apache2ctl configtest &>/dev/null; then
-        warn "[1/2] apache configtest failed, not reloaded"
-        warn "[2/2] check $(basename "$vhost_dest"), reload apache2 -alert"
+        err "[1/2] apache configtest failed"
+        err "[2/2] web interface not installed -abort"
         return 1
     fi
     if ! systemctl reload apache2 &>/dev/null; then
-        warn "cannot reload apache2; web setup incomplete -alert"
+        err "cannot reload apache2; web setup failed -abort"
         return 1
     fi
 
@@ -2373,7 +2427,7 @@ EOF
     fi
     chown root:root "$apache_rotate" && chmod 644 "$apache_rotate" \
         || { warn "cannot set ${apache_rotate#/etc/} permissions -alert"; return 0; }
-    info "${apache_rotate#/etc/} replaced, previous kept as .bak -fixed"
+    info "${apache_rotate#/etc/} replaced, .bak kept -fixed"
 }
 
 install_logrotate() {
@@ -2495,12 +2549,16 @@ install_apache2() {
     if (( ${#missing_pkgs[@]} == 0 )); then
         info "apache2 already present"
     else
+        check_internet
         retry_cmd "install packages" env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "${missing_pkgs[@]}" \
             || { for dep_pkg in "${missing_pkgs[@]}"; do warn "cannot install $dep_pkg -alert"; done; abort "install them with apt, then re-run -abort"; }
         systemctl enable apache2 &>/dev/null || true
         for dep_pkg in "${missing_pkgs[@]}"; do info "installed $dep_pkg"; done
     fi
-    # apache2-doc breaks after apache2 installs or upgrades; reinstall it always
+    if [[ "${1:-install}" == update && " ${missing_pkgs[*]} " != *" apache2"* ]]; then
+        return 0
+    fi
+    # apache2-doc breaks after apache2 installs or upgrades
     retry_cmd "install packages" env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --reinstall apache2-doc \
         || abort "cannot reinstall apache2-doc -abort"
 }
@@ -2595,7 +2653,10 @@ do_install() {
         unifisetup_tmp=$(mktemp) || { err "[1/2] cannot create temp file in /tmp"; abort "[2/2] check space, read-only or immutable -abort"; }
         local unifisetup_url="https://raw.githubusercontent.com/maravento/vault/refs/heads/master/scripts/bash/unifisetup.sh"
         local unifisetup_rc=0 unifisetup_code
-        unifisetup_code=$(curl -sL -w '%{http_code}' -o "$unifisetup_tmp" "$unifisetup_url") || unifisetup_rc=$?
+        unifisetup_code=$(retry_cmd "download unifisetup" curl -fsL --connect-timeout 15 --max-time 60 \
+            -w '%{http_code}' -o "$unifisetup_tmp" "$unifisetup_url") || unifisetup_rc=$?
+        # Every attempt prints its code: keep the last one
+        unifisetup_code="${unifisetup_code: -3}"
         case "${unifisetup_code:-000}" in
             2*) if (( unifisetup_rc == 0 )); then
                     log "SAVED: unifisetup.sh"
@@ -2638,11 +2699,14 @@ EOF
 
         echo ""
         echo "Enter that URL and set up your local account"
-        read -n1 -rsp " Press any key once you've done that, to continue... "
+        read -n1 -rsp " Press any key once you've done that, to continue... " \
+            || abort "cannot read the answer -abort"
         echo ""
     fi
 
-    trap 'install_exit_code=$?; trap - EXIT; (( install_exit_code != 0 )) && { warn "Installation failed, rolling back changes -alert"; perform_remove; }' EXIT
+    trap 'install_exit_code=$?; trap - EXIT; trap "" HUP INT TERM; (( install_exit_code != 0 )) && { warn "Installation failed, rolling back changes -alert"; perform_remove; }' EXIT
+    trap 'exec >/dev/null 2>&1; exit 1' HUP
+    trap 'exit 1' INT TERM
     install_apache2
 
     local apache_php_ini
@@ -2665,11 +2729,12 @@ EOF
     install_logrotate
     install_systemd_service
     register_project_cron || abort "cannot write uhm cron -abort"
+    install_serviceswatch install
     install_web
 
     final_sanity_check
 
-    trap - EXIT
+    trap - EXIT HUP INT TERM
 
     echo "Web interface: http://127.0.0.1:${web_port}/"
 }
@@ -2695,6 +2760,7 @@ update_apache_port() {
 do_update() {
     check_requirements update
     install_apt_deps
+    if [ -d "$web_root" ]; then install_apache2 update; fi
     [ -d "$hotspot_dir" ] && [ -f "$core_dir/uhmd.sh" ] || abort "uhm is not installed -abort"
     local UNIFI_HOTSPOT_ENABLED=""
     load_uhm_env "$uhm_env" 'UNIFI_HOTSPOT_ENABLED' line || true
@@ -2704,7 +2770,7 @@ do_update() {
     esac
     update_reset /etc/cron.d/uhm
     local file mode
-    for file in uhmd.sh uhmreload.sh uhmleases.sh uhmwatch.sh; do
+    for file in uhmd.sh uhmreload.sh uhmleases.sh; do
         update_file "$repo_core/$file" "$core_dir/$file" 750 root:root
     done
     for file in uhmenv.sh uhmtool.sh uhmalert.sh uhmhotspot.sh uhmbk.sh; do
@@ -2712,6 +2778,8 @@ do_update() {
         case "$file" in uhmenv.sh) mode=644 ;; esac
         update_file "$repo_tools/$file" "$tools_dir/$file" "$mode" root:root
     done
+    # Wait for a running watchdog before copying files
+    update_jobs+=(/etc/scr/serviceswatch.sh)
     update_target "$fw_dir" d700 root:root
     if [ ! -e "$uhm_iptables_dest" ]; then
         update_file "$repo_fw_iptables" "$uhm_iptables_dest" 750 root:root
@@ -2764,6 +2832,7 @@ do_update() {
     register_project_cron \
         || update_error "cannot regenerate uhm cron"
     update_finish
+    install_serviceswatch update
     info "update complete"
 }
 
@@ -2775,7 +2844,7 @@ do_uninstall() {
     echo ""
     echo "This will permanently remove, without asking again:"
     echo "- uhmd.service: stopped, disabled, unit file removed"
-    echo "- /etc/cron.d/uhm: uhmwatch and uhmbk entries"
+    echo "- /etc/cron.d/uhm: uhmbk entry"
     echo "- uhmalert.service if installed"
     echo "- web panel, its vhost and sudo rule, if installed"
     echo "- ${logrotate_file}"
@@ -2799,7 +2868,8 @@ do_uninstall() {
     echo "Final confirmation required"
     echo "Type word YES (uppercase) to remove uhm:"
     echo ""
-    read -rp " > " confirm_answer
+    read -rp " > " confirm_answer \
+        || abort "cannot read confirmation -abort"
     if [[ "$confirm_answer" != "YES" ]]; then
         info "Aborted by user"
         log "INFO: uhmsetup done"
@@ -2885,6 +2955,10 @@ perform_remove() {
         info "No log files found"
     fi
 
+    if [ -f /etc/scr/serviceswatch.sh ]; then
+        bash /etc/scr/serviceswatch.sh --uninstall || warn "cannot remove serviceswatch -alert"
+    fi
+
     echo "Uninstall complete"
     echo "IMPORTANT: Firewall rules and ipsets (macgrace, machotspot)"
     echo "were NOT touched. Flush them manually if needed:"
@@ -2957,7 +3031,8 @@ show_menu() {
         echo "3) Uninstall"
         echo "4) Status"
         echo "5) Exit"
-        read -p "Select option [5]: " menu_option
+        read -p "Select option [5]: " menu_option \
+            || abort "cannot read menu option -abort"
         echo ""
         menu_option="${menu_option:-5}"
         case "$menu_option" in

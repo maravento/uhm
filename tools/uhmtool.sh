@@ -13,7 +13,7 @@
 # sudo bash uhmtool.sh log --status               Show log status
 # sudo bash uhmtool.sh acl --list                 List ACL files
 # sudo bash uhmtool.sh acl --read <name>          Read an ACL
-# sudo bash uhmtool.sh acl --write <name>         Write an ACL from stdin
+# sudo bash uhmtool.sh acl --write <name> [hash]  Write an ACL from stdin
 # sudo bash uhmtool.sh fw --read                  Read firewall settings
 # sudo bash uhmtool.sh fw --write <KEY> <on|off>  Set a firewall option
 # sudo bash uhmtool.sh report --mac <mac>         Look up a MAC address
@@ -533,7 +533,7 @@ acl_list() {
 }
 
 acl_read() {
-    local acl_name="$1" acl_file line_count
+    local acl_name="$1" acl_file line_count acl_hash
 
     if ! acl_file=$(acl_path_of "$acl_name") || [ -z "$acl_file" ]; then
         json_error "unknown ACL file"
@@ -544,16 +544,19 @@ acl_read() {
         return 1
     fi
 
+    # Hash first: a change between both reads then rejects the save
+    acl_hash=$(sha256sum < "$acl_file") || { json_error "cannot read $(basename "$acl_file")"; return 1; }
     line_count=$(grep -c '' "$acl_file" 2>/dev/null) || line_count=0
-    jq -Rsc --arg name "$acl_name" --arg path "$acl_file" --argjson lines "$line_count" \
-        '{name: $name, path: $path, lines: $lines, content: .}' < "$acl_file"
+    jq -Rsc --arg name "$acl_name" --arg path "$acl_file" --argjson lines "$line_count" --arg hash "${acl_hash%% *}" \
+        '{name: $name, path: $path, lines: $lines, hash: $hash, content: .}' < "$acl_file"
 }
 
 # Writes only after every line matches the format its own file requires.
-# A single bad line rejects the whole save: a malformed line would abort
-# the reload chain in uhmleases.sh on the daemon's next cycle.
+# Reject the entire edit on any malformed line. During reload, uhmleases.sh
+# aborts for mac-*.txt and uhm-auth.txt but drops bad lines from
+# blockdhcp.txt, uhm-grace.txt and uhm-queue.txt.
 acl_write() {
-    local acl_name="$1" acl_file line_pattern
+    local acl_name="$1" read_hash="${2:-}" acl_file line_pattern acl_hash
     local new_content line_number=0 acl_line tmp_file byte_count
 
     if ! acl_file=$(acl_path_of "$acl_name") || [ -z "$acl_file" ]; then
@@ -618,6 +621,16 @@ acl_write() {
         return 1
     fi
 
+    # The list changed after it was read: saving would erase that change
+    if [ -n "$read_hash" ]; then
+        acl_hash=$(sha256sum < "$acl_file") || acl_hash=""
+        if [[ "${acl_hash%% *}" != "$read_hash" ]]; then
+            flock -u 201
+            json_error "not saved: the list changed; reload it and repeat your edit"
+            return 1
+        fi
+    fi
+
     # Owner, group and mode go on a sibling temporary file. One rename publishes it.
     local publish_file
     if ! publish_file=$(mktemp "${acl_file}.XXXXXX"); then
@@ -636,11 +649,12 @@ acl_write() {
         json_error "cannot save $(basename "$acl_file")"
         return 1
     fi
+    acl_hash=$(sha256sum < "$acl_file") || acl_hash=""
+    line_number=$(grep -c '' "$acl_file" 2>/dev/null) || line_number=0
     flock -u 201
 
-    line_number=$(grep -c '' "$acl_file" 2>/dev/null) || line_number=0
-    jq -cn --arg name "$acl_name" --argjson lines "$line_number" \
-        '{saved: true, name: $name, lines: $lines}'
+    jq -cn --arg name "$acl_name" --argjson lines "$line_number" --arg hash "${acl_hash%% *}" \
+        '{saved: true, name: $name, lines: $lines, hash: $hash}'
 }
 
 # ------------------------------------------------------------------------------
@@ -1010,15 +1024,15 @@ do_login() {
     fi
 }
 
+# Session headers reach curl through stdin, same reason as the password
 api_get() {
     local tls_opts=(-k)
 
     [[ -n "${UNIFI_CERT_PIN:-}" ]] && tls_opts=(-k --pinnedpubkey "$UNIFI_CERT_PIN")
     curl -s "${tls_opts[@]}" -X GET \
         --connect-timeout 10 --max-time 30 \
-        -H "X-CSRF-Token: $csrf_token" \
-        -H "Cookie: $session_cookie" \
-        "$api_base_url/$1"
+        -H @- \
+        "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie"
 }
 
 unifi_fetch() {
@@ -1234,7 +1248,7 @@ case "$tool_group" in
         case "$tool_action" in
             --list) acl_list || exit 1 ;;
             --read) acl_read "${3:-}" || exit 1 ;;
-            --write) acl_write "${3:-}" || exit 1 ;;
+            --write) acl_write "${3:-}" "${4:-}" || exit 1 ;;
             *) json_error "unknown acl action"; exit 1 ;;
         esac
         ;;

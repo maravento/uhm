@@ -125,7 +125,7 @@ html,body{height:100%;margin:0;background:var(--bg,#fff)}
 <script>
 (function(){
 var API='../api.php';
-var current='',dirty=false,loadVersion=0;
+var current='',currentHash='',dirty=false,loadVersion=0;
 
 // Line formats are the ones uhmleases.sh enforces; shown here so a manual
 // edit is written right the first time.
@@ -220,6 +220,7 @@ function loadFile(name){
     if(version!==loadVersion)return;
     if(d.error){showMessage(d.error,'err');return}
     current=d.name;
+    currentHash=d.hash;
     ta.value=d.content||'';
     document.getElementById('uhPath').textContent=d.path||'--';
     document.getElementById('uhHint').textContent=hintFor(current.indexOf('mac-')===0?'mac':current);
@@ -237,7 +238,7 @@ function saveFile(){
   button.disabled=true;
   clearMessage();
   var savedName=current,savedContent=ta.value;
-  fetch(API+'?g=acl&a=write&name='+encodeURIComponent(savedName),{
+  fetch(API+'?g=acl&a=write&name='+encodeURIComponent(savedName)+'&hash='+currentHash,{
     method:'POST',
     headers:{'Content-Type':'text/plain','X-UHM-ACL-Write':'1'},
     body:savedContent
@@ -253,6 +254,7 @@ function saveFile(){
       return;
     }
     showMessage('Saved '+d.name+'.txt -- '+d.lines+' lines','ok');
+    if(current===savedName)currentHash=d.hash;
     if(current===savedName&&ta.value===savedContent)setDirty(false);
     renderGutter(0);
   }).catch(function(){button.disabled=false;showMessage('cannot reach the API','err')});
