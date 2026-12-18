@@ -32,39 +32,6 @@ fi
 # REQUIREMENTS
 # ------------------------------------------------------------------------------
 
-install_php_hardening() (
-    local conf_dir="${1%/*}/conf.d" target staged
-    [ -d "$conf_dir" ] || return 1
-    target="$conf_dir/99-project-php-hardening.ini"
-    staged=$(mktemp -- "$target.XXXXXXXX") || return 1
-    trap 'rm -f -- "$staged"' EXIT
-    cat > "$staged" <<'PHP_HARDENING' || return 1
-expose_php = Off
-display_errors = Off
-display_startup_errors = Off
-log_errors = On
-allow_url_include = Off
-enable_dl = Off
-session.use_strict_mode = 1
-session.use_only_cookies = 1
-session.cookie_httponly = 1
-session.upload_progress.enabled = 0
-file_uploads = Off
-upload_max_filesize = 2M
-post_max_size = 8M
-max_file_uploads = 20
-PHP_HARDENING
-    [ ! -L "$target" ] || return 1
-    if [ -e "$target" ]; then
-        [ -f "$target" ] || return 1
-        if cmp -s -- "$staged" "$target" && [ "$(stat -c %a -- "$target")" = 644 ]; then
-            return 0
-        fi
-        [ -f "$target.bak" ] || cp -p -- "$target" "$target.bak" || return 1
-    fi
-    chmod 0644 -- "$staged" && mv -fT -- "$staged" "$target"
-)
-
 usage() {
     cat <<EOF
 Usage: sudo bash $(basename "$0") [OPTION]
@@ -369,6 +336,39 @@ UH_MIN=-9223372036854775808
 # FUNCTIONS
 # ------------------------------------------------------------------------------
 
+install_php_hardening() (
+    local conf_dir="${1%/*}/conf.d" target staged
+    [ -d "$conf_dir" ] || return 1
+    target="$conf_dir/99-project-php-hardening.ini"
+    staged=$(mktemp -- "$target.XXXXXXXX") || return 1
+    trap 'rm -f -- "$staged"' EXIT
+    cat > "$staged" <<'PHP_HARDENING' || return 1
+expose_php = Off
+display_errors = Off
+display_startup_errors = Off
+log_errors = On
+allow_url_include = Off
+enable_dl = Off
+session.use_strict_mode = 1
+session.use_only_cookies = 1
+session.cookie_httponly = 1
+session.upload_progress.enabled = 0
+file_uploads = Off
+upload_max_filesize = 2M
+post_max_size = 8M
+max_file_uploads = 20
+PHP_HARDENING
+    [ ! -L "$target" ] || return 1
+    if [ -e "$target" ]; then
+        [ -f "$target" ] || return 1
+        if cmp -s -- "$staged" "$target" && [ "$(stat -c %a -- "$target")" = 644 ]; then
+            return 0
+        fi
+        [ -f "$target.bak" ] || cp -p -- "$target" "$target.bak" || return 1
+    fi
+    chmod 0644 -- "$staged" && mv -fT -- "$staged" "$target"
+)
+
 retry_cmd() {
     [ "$#" -ge 2 ] || return 2
     local retry_label="$1" retry_attempt retry_status
@@ -624,7 +624,7 @@ update_apply() {
         owner="${update_files[i+3]}"
         if [[ "$mode" == d* ]]; then
             install -d -m "${mode#d}" -o "${owner%:*}" -g "${owner#*:}" -- "$target" \
-                || update_error "cannot prepare directory: $target"
+                || update_error "cannot prepare directory: $(basename "$target")"
             continue
         fi
         if [ -z "$source" ]; then
@@ -1368,7 +1368,7 @@ apply_setup_lan() (
         abort "requested IPv4 is active on another interface -abort"
     fi
 
-    temp=$(mktemp -d /tmp/pydhcp-lan.XXXXXXXX) || abort "cannot stage LAN configuration -abort"
+    temp=$(mktemp -d /tmp/uhm-lan.XXXXXXXX) || abort "cannot stage LAN configuration -abort"
     restore_setup_lan() {
         local status=$? target attempt restore_ok=true
         trap - EXIT
