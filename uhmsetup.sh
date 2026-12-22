@@ -616,12 +616,12 @@ update_wait_jobs() {
 update_apply() {
     update_preflight
     update_copying=1
-    local i source target mode owner
-    for ((i=0; i<${#update_files[@]}; i+=4)); do
-        source="${update_files[i]}"
-        target="${update_files[i+1]}"
-        mode="${update_files[i+2]}"
-        owner="${update_files[i+3]}"
+    local file_index source target mode owner
+    for ((file_index=0; file_index<${#update_files[@]}; file_index+=4)); do
+        source="${update_files[file_index]}"
+        target="${update_files[file_index+1]}"
+        mode="${update_files[file_index+2]}"
+        owner="${update_files[file_index+3]}"
         if [[ "$mode" == d* ]]; then
             install -d -m "${mode#d}" -o "${owner%:*}" -g "${owner#*:}" -- "$target" \
                 || update_error "cannot prepare directory: $(basename "$target")"
@@ -797,6 +797,16 @@ check_repo_files() {
     info "Repo files located"
 }
 
+# Name only the packages apt cannot install, then abort
+abort_failed_packages() {
+    local dep_pkg
+    for dep_pkg in "$@"; do
+        apt-get -s -qq install "$dep_pkg" >/dev/null 2>&1 \
+            || warn "cannot install $dep_pkg -alert"
+    done
+    abort "install failed; check apt output, then re-run -abort"
+}
+
 install_apt_deps() {
     if ! command -v awk >/dev/null 2>&1; then
         abort "awk is not installed -abort"
@@ -810,14 +820,14 @@ install_apt_deps() {
     check_ipv4_interfaces
     check_internet
     retry_cmd "install packages" env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "${missing_pkgs[@]}" \
-        || { for dep_pkg in "${missing_pkgs[@]}"; do warn "cannot install $dep_pkg -alert"; done; abort "install them with apt, then re-run -abort"; }
+        || abort_failed_packages "${missing_pkgs[@]}"
     for dep_pkg in "${missing_pkgs[@]}"; do info "installed $dep_pkg"; done
 }
 
 # conflicting packages
 check_conflicts() {
     local role="$1"; shift
-    local found=()
+    local found=() dep_pkg
     for dep_pkg in "$@"; do
         if dpkg-query -W -f='${Status}' "$dep_pkg" 2>/dev/null | grep -q "ok installed"; then
             found+=("$dep_pkg")
@@ -1083,9 +1093,9 @@ describe_lan_ipv4() {
 
 # Prepare the selected LAN before deployment.
 setup_ipv4_number() {
-    local a b c d
-    IFS=. read -r a b c d <<< "$1"
-    printf '%u\n' "$(( (a << 24) | (b << 16) | (c << 8) | d ))"
+    local octet1 octet2 octet3 octet4
+    IFS=. read -r octet1 octet2 octet3 octet4 <<< "$1"
+    printf '%u\n' "$(( (octet1 << 24) | (octet2 << 16) | (octet3 << 8) | octet4 ))"
 }
 
 setup_lan_mask() {
@@ -1714,7 +1724,7 @@ acl_prepare() {
     done
 }
 
-# Repairs mode and owner of an existing ACL object, per Autorreparación
+# Repairs mode and owner of an existing ACL object
 acl_fix_perms() {
     local acl_path="$1" want_mode="$2" cur_mode cur_owner
     cur_mode=$(stat -c '%a' -- "$acl_path" 2>/dev/null) || {
@@ -2551,7 +2561,7 @@ install_apache2() {
     else
         check_internet
         retry_cmd "install packages" env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "${missing_pkgs[@]}" \
-            || { for dep_pkg in "${missing_pkgs[@]}"; do warn "cannot install $dep_pkg -alert"; done; abort "install them with apt, then re-run -abort"; }
+            || abort_failed_packages "${missing_pkgs[@]}"
         systemctl enable apache2 &>/dev/null || true
         for dep_pkg in "${missing_pkgs[@]}"; do info "installed $dep_pkg"; done
     fi
@@ -2683,17 +2693,28 @@ expect {
         send "\$expect_out(1,string)\r"
         exp_continue
     }
+    -re {\[([0-9]+)\][ \t]+$lan_ip/} {
+        send "\$expect_out(1,string)\r"
+        exp_continue
+    }
+    -re {these changes\? \[y/N\]: } {
+        expect_user -re "(.*)\n"
+        send "\$expect_out(1,string)\r"
+        exp_continue
+    }
     eof {}
 }
 catch wait result
 exit [lindex \$result 3]
 EOF
-        expect -f "$unifi_expect" || true
+        local unifi_rc=0
+        expect -f "$unifi_expect" || unifi_rc=$?
         rm -f "$unifi_expect"
         rm -f "$unifisetup_tmp"
 
-        if [ "$(dpkg-query -W -f='${db:Status-Status}' unifi 2>/dev/null)" != installed ] \
-            && [[ ! -f /var/lib/uosserver/server.conf ]]; then
+        if (( unifi_rc != 0 )) \
+            || { [ "$(dpkg-query -W -f='${db:Status-Status}' unifi 2>/dev/null)" != installed ] \
+                && [[ ! -f /var/lib/uosserver/server.conf ]]; }; then
             abort "UniFi install incomplete; see unifisetup.log -abort"
         fi
 

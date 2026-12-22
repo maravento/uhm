@@ -180,7 +180,7 @@ insert_after_last_delimiter() {
             || { log "ERROR: cannot write $(basename "$conf_file") -abort"; exit 1; }
         return
     fi
-    tmp_file=$(mktemp) || { log "ERROR: [1/2] cannot create temp file in /tmp"; log "ERROR: [2/2] check space, read-only or immutable -abort"; exit 1; }
+    tmp_file=$(mktemp "${conf_file}.XXXXXX") || { log "ERROR: [1/2] cannot create temp file"; log "ERROR: [2/2] check space, read-only or immutable -abort"; exit 1; }
     if ! { head -n "$last_line" "$conf_file" > "$tmp_file" \
         && printf '\n%s\n' "$env_block" >> "$tmp_file" \
         && tail -n "+$((last_line + 1))" "$conf_file" >> "$tmp_file" \
@@ -457,15 +457,15 @@ quiet_period="$UHM_ALERT_QUIET_PERIOD_SECONDS"
 
 # Maximum log silence allowed before reporting recovery
 gap_limit=$(uh_calc mul 3 "$UHM_API_TIMEOUT_SECONDS") || {
-    log "ERROR: gap limit exceeds the Bash integer range -abort"
+    log "ERROR: timeout values in uhm.env are too large -abort"
     exit 1
 }
 gap_limit=$(uh_calc add "$gap_limit" "$POLL_INTERVAL") || {
-    log "ERROR: gap limit exceeds the Bash integer range -abort"
+    log "ERROR: timeout values in uhm.env are too large -abort"
     exit 1
 }
 gap_limit=$(uh_calc add "$gap_limit" "$jitter_margin") || {
-    log "ERROR: gap limit exceeds the Bash integer range -abort"
+    log "ERROR: timeout values in uhm.env are too large -abort"
     exit 1
 }
 

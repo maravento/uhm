@@ -140,7 +140,7 @@ html,body{height:100%;margin:0;background:var(--bg,#fff)}
 </div>
 <div class="uh-bar" id="uhBar"></div>
 <div class="uh-msg" id="uhMsg"></div>
-<div class="uh-tw" id="uhTW">
+<div class="uh-tw">
   <div class="uh-empty" id="uhEM">Select a report and press Run</div>
   <table id="uhTable" style="display:none"><thead id="uhTH"></thead><tbody id="uhTB"></tbody></table>
 </div>

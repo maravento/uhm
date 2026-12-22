@@ -320,7 +320,7 @@ acl_prepare() {
     done
 }
 
-# Repairs mode and owner of an existing ACL object, per Autorreparación
+# Repairs mode and owner of an existing ACL object
 acl_fix_perms() {
     local acl_path="$1" want_mode="$2" cur_mode cur_owner
     cur_mode=$(stat -c '%a' -- "$acl_path" 2>/dev/null) || {
@@ -533,11 +533,11 @@ fi
 # reload the two timeouts allow. Every reload stops and starts pydhcpd.
 reload_floor=$(uh_calc add "$UHM_LEASES_TIMEOUT_SECONDS" \
     "$UHM_IPTABLES_TIMEOUT_SECONDS") || {
-    log "ERROR: reload floor exceeds the Bash integer range -abort"
+    log "ERROR: timeout values in uhm.env are too large -abort"
     exit 1
 }
 reload_floor=$(uh_calc mul 3 "$reload_floor") || {
-    log "ERROR: reload floor exceeds the Bash integer range -abort"
+    log "ERROR: timeout values in uhm.env are too large -abort"
     exit 1
 }
 (( reload_floor < 600 )) && reload_floor=600
@@ -742,8 +742,8 @@ api_get() {
 
     local raw_response http_code response_body
     raw_response=$(curl --max-time "$UHM_API_TIMEOUT_SECONDS" "${curl_args[@]}" "$api_url" <<< "$auth_headers" 2>/dev/null || true)
-    http_code=$(echo "$raw_response" | grep '__CODE__:' | cut -d: -f2 | tr -d '\r\n')
-    response_body=$(echo "$raw_response" | grep -v '__CODE__:')
+    http_code="${raw_response##*__CODE__:}"
+    response_body="${raw_response%$'\n'__CODE__:*}"
     update_session_from_headers "$header_file"
 
     if [[ "$http_code" == "401" ]]; then
@@ -761,8 +761,8 @@ api_get() {
         auth_headers="Cookie: $(session_cookie_name)=${session_token}"
         [[ -n "$csrf_token" ]] && auth_headers+=$'\n'"x-csrf-token: $csrf_token"
         raw_response=$(curl --max-time "$UHM_API_TIMEOUT_SECONDS" "${curl_args[@]}" "$api_url" <<< "$auth_headers" 2>/dev/null || true)
-        http_code=$(echo "$raw_response" | grep '__CODE__:' | cut -d: -f2 | tr -d '\r\n')
-        response_body=$(echo "$raw_response" | grep -v '__CODE__:')
+        http_code="${raw_response##*__CODE__:}"
+        response_body="${raw_response%$'\n'__CODE__:*}"
         update_session_from_headers "$header_file"
     fi
 
@@ -800,7 +800,7 @@ api_post() {
 
     local raw_response http_code
     raw_response=$(curl --max-time "$UHM_API_TIMEOUT_SECONDS" "${curl_args[@]}" -d "$login_payload" "$api_url" <<< "$auth_headers" 2>/dev/null || true)
-    http_code=$(echo "$raw_response" | grep '__CODE__:' | cut -d: -f2 | tr -d '\r\n')
+    http_code="${raw_response##*__CODE__:}"
     update_session_from_headers "$header_file"
 
     if [[ "$http_code" == "401" ]]; then
@@ -820,7 +820,7 @@ api_post() {
         auth_headers="Cookie: $(session_cookie_name)=${session_token}"
         [[ -n "$csrf_token" ]] && auth_headers+=$'\n'"x-csrf-token: $csrf_token"
         raw_response=$(curl --max-time "$UHM_API_TIMEOUT_SECONDS" "${curl_args[@]}" -d "$login_payload" "$api_url" <<< "$auth_headers" 2>/dev/null || true)
-        http_code=$(echo "$raw_response" | grep '__CODE__:' | cut -d: -f2 | tr -d '\r\n')
+        http_code="${raw_response##*__CODE__:}"
         update_session_from_headers "$header_file"
     fi
 
@@ -1035,7 +1035,7 @@ check_malformed() {
     local check_file="$1" line_pattern="$2" check_ip="${3:-1}" on_malformed="${4:-drop}"
     [[ -f "$check_file" ]] || return 0
     local tmp_file env_line client_ip dropped_count=0 write_failed=0
-    tmp_file=$(mktemp) || { log "ERROR: [1/2] cannot create temp file in /tmp"; log "ERROR: [2/2] check space, read-only or immutable -abort"; exit 1; }
+    tmp_file=$(mktemp "${check_file}.XXXXXX") || { log "ERROR: [1/2] cannot create temp file"; log "ERROR: [2/2] check space, read-only or immutable -abort"; exit 1; }
     temp_files+=("$tmp_file")
     while IFS= read -r env_line || [[ -n "$env_line" ]]; do
         [[ -z "$env_line" ]] && continue
@@ -1111,7 +1111,7 @@ dedup_mac_lists() {
 
     if [[ -f "$ACL_BLOCK_FILE" ]]; then
         local tmp_block
-        tmp_block=$(mktemp) || { log "ERROR: [1/2] cannot create temp file in /tmp"; log "ERROR: [2/2] check space, read-only or immutable -abort"; exit 1; }
+        tmp_block=$(mktemp "${ACL_BLOCK_FILE}.XXXXXX") || { log "ERROR: [1/2] cannot create temp file"; log "ERROR: [2/2] check space, read-only or immutable -abort"; exit 1; }
         temp_files+=("${tmp_block}")
         while IFS= read -r env_line || [[ -n "$env_line" ]]; do
             [[ -z "$env_line" ]] && continue
@@ -1123,7 +1123,7 @@ dedup_mac_lists() {
             IFS=';' read -r _ block_mac block_ip block_name _ <<< "$env_line"
             block_mac="${block_mac,,}"
             if echo "$all_macs" | grep -qxF -- "$block_mac"; then
-                log "INFO: dedup -> removed $block_mac from blockdhcp.txt"
+                log "INFO: duplicate $block_mac removed from blockdhcp.txt"
                 continue
             fi
             field_count=$(echo "$env_line" | tr -cd ';' | wc -c)
@@ -1162,10 +1162,10 @@ dedup_mac_lists() {
     fi
 
     if (( sanitized_block > 0 )); then
-        log "INFO: dedup -> sanitized $sanitized_block blockdhcp entries"
+        log "INFO: blockdhcp.txt fixed $sanitized_block lines -fixed"
     fi
     if (( discarded_block > 0 )); then
-        log "INFO: dedup discarded $discarded_block malformed entries"
+        log "INFO: blockdhcp.txt dropped $discarded_block bad lines"
     fi
 }
 
@@ -1177,7 +1177,7 @@ sort_acl_files() {
     local tmp_file
 
     if [[ -s "$UHM_MACAUTH" ]]; then
-        tmp_file=$(mktemp) || { log "ERROR: [1/2] cannot create temp file in /tmp"; log "ERROR: [2/2] check space, read-only or immutable -abort"; exit 1; }
+        tmp_file=$(mktemp "${UHM_MACAUTH}.XXXXXX") || { log "ERROR: [1/2] cannot create temp file"; log "ERROR: [2/2] check space, read-only or immutable -abort"; exit 1; }
         temp_files+=("${tmp_file}")
         if ! sort -t';' -k3,3V "$UHM_MACAUTH" | uniq > "$tmp_file"; then
             log "WARNING: cannot sort uhm-auth.txt -alert"

@@ -103,6 +103,7 @@ done
 UH_MAC_RE='([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}'
 UH_MAC="^${UH_MAC_RE}$"
 UH_BOOL='^(true|false)$'
+UH_UINT='^(0|[1-9][0-9]*)$'
 
 # ------------------------------------------------------------------------------
 # FUNCTIONS
@@ -160,7 +161,7 @@ if ! source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/uhmenv.sh" 2>/dev/n
     log "ERROR: cannot load uhmenv.sh -abort"
     exit 1
 fi
-env_keys='UNIFI_HOTSPOT_ENABLED UNIFI_CONTROLLER_URL UNIFI_USERNAME UNIFI_PASSWORD UNIFI_SITE UNIFI_TYPE UNIFI_CERT_PIN UHM_ESSID UHM_MACAUTH UHM_QUEUE ACL_PATH UHM_RELOAD'
+env_keys='UNIFI_HOTSPOT_ENABLED UNIFI_CONTROLLER_URL UNIFI_USERNAME UNIFI_PASSWORD UNIFI_SITE UNIFI_TYPE UNIFI_CERT_PIN UHM_ESSID UHM_MACAUTH UHM_QUEUE ACL_PATH UHM_RELOAD UHM_API_TIMEOUT_SECONDS'
 
 # LOAD
 # pydhcp.env first: it owns ACL_PATH. uhm.env is read after, so uhm's
@@ -206,6 +207,13 @@ elif [[ -z "${UNIFI_SITE:-}" ]]; then
     key_errors+=("UNIFI_SITE not set")
 elif [[ ! "$UNIFI_SITE" =~ ^[a-zA-Z0-9._-]+$ ]]; then
     key_errors+=("UNIFI_SITE invalid characters")
+fi
+if ! grep -q "^UHM_API_TIMEOUT_SECONDS=" "$uhm_env"; then
+    key_errors+=("UHM_API_TIMEOUT_SECONDS missing line")
+elif [[ -z "${UHM_API_TIMEOUT_SECONDS:-}" ]]; then
+    key_errors+=("UHM_API_TIMEOUT_SECONDS not set")
+elif ! [[ "$UHM_API_TIMEOUT_SECONDS" =~ $UH_UINT ]] || [[ "$UHM_API_TIMEOUT_SECONDS" == 0 ]]; then
+    key_errors+=("UHM_API_TIMEOUT_SECONDS invalid seconds")
 fi
 if ! grep -q "^UNIFI_HOTSPOT_ENABLED=" "$uhm_env"; then
     key_errors+=("UNIFI_HOTSPOT_ENABLED missing line")
@@ -260,7 +268,7 @@ do_login() {
 
         if [ -z "$auth_token" ]; then
             log "ERROR: UniFi login failed; check uhm.env URL/login -abort"
-            exit 1
+            return 1
         fi
         session_cookie="TOKEN=${auth_token}"
 
@@ -283,11 +291,11 @@ do_login() {
 
     if [ -z "$session_cookie" ]; then
         log "ERROR: UniFi login failed; check uhm.env URL/login -abort"
-        exit 1
+        return 1
     fi
 }
 
-do_login
+do_login || exit 1
 
 # ------------------------------------------------------------------------------
 # API
@@ -299,64 +307,69 @@ else
     api_base_url="$UNIFI_CONTROLLER_URL/proxy/network/api/s/$UNIFI_SITE"
 fi
 
-# Session headers reach curl through stdin, so they never appear in its argv
+# Session headers reach curl through stdin, so they never appear in its argv.
+# Both return through api_response/api_rc: call them directly, never inside
+# $( ), or the session renewed by do_login is lost with the subshell.
 api_get() {
-    local raw_response http_code response_body
+    local raw_response http_code
+    api_response=""
     local tls_opts=(-k)
     [[ -n "${UNIFI_CERT_PIN:-}" ]] && tls_opts=(-k --pinnedpubkey "$UNIFI_CERT_PIN")
     raw_response=$(curl -s "${tls_opts[@]}" -X GET \
-        --connect-timeout 10 --max-time 30 \
+        --connect-timeout 10 --max-time "$UHM_API_TIMEOUT_SECONDS" \
         -w "\n__CODE__:%{http_code}" \
         -H @- \
         "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
-    http_code=$(echo "$raw_response" | grep '__CODE__:' | cut -d: -f2 | tr -d '\r\n')
-    response_body=$(echo "$raw_response" | grep -v '__CODE__:')
+    http_code="${raw_response##*__CODE__:}"
     if [[ "$http_code" == "401" ]]; then
         log "INFO: session expired, re-authenticating" >&2
-        do_login >&2
+        do_login >&2 || return 1
         raw_response=$(curl -s "${tls_opts[@]}" -X GET \
-            --connect-timeout 10 --max-time 30 \
+            --connect-timeout 10 --max-time "$UHM_API_TIMEOUT_SECONDS" \
             -w "\n__CODE__:%{http_code}" \
             -H @- \
             "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
-        response_body=$(echo "$raw_response" | grep -v '__CODE__:')
     fi
-    echo "$response_body"
+    api_response="${raw_response%$'\n'__CODE__:*}"
 }
 
 api_post() {
     local raw_response http_code
+    api_rc=""
     local tls_opts=(-k)
     [[ -n "${UNIFI_CERT_PIN:-}" ]] && tls_opts=(-k --pinnedpubkey "$UNIFI_CERT_PIN")
     raw_response=$(curl -s "${tls_opts[@]}" -X POST \
-        --connect-timeout 10 --max-time 30 \
+        --connect-timeout 10 --max-time "$UHM_API_TIMEOUT_SECONDS" \
         -w "\n__CODE__:%{http_code}" \
         -H @- \
         -H "Content-Type: application/json" \
         -d "$2" \
         "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
-    http_code=$(echo "$raw_response" | grep '__CODE__:' | cut -d: -f2 | tr -d '\r\n')
+    http_code="${raw_response##*__CODE__:}"
     if [[ "$http_code" == "401" ]]; then
         log "INFO: session expired, re-authenticating" >&2
-        do_login >&2
+        do_login >&2 || return 1
         raw_response=$(curl -s "${tls_opts[@]}" -X POST \
-            --connect-timeout 10 --max-time 30 \
+            --connect-timeout 10 --max-time "$UHM_API_TIMEOUT_SECONDS" \
             -w "\n__CODE__:%{http_code}" \
             -H @- \
             -H "Content-Type: application/json" \
             -d "$2" \
             "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
     fi
-    echo "$raw_response" | grep -v '__CODE__:'
+    api_rc=$(jq -r '.meta.rc // "error"' 2>/dev/null <<< "${raw_response%$'\n'__CODE__:*}")
 }
 
 # ------------------------------------------------------------------------------
 # FETCH
 # ------------------------------------------------------------------------------
 
-sta_json=$(api_get "stat/sta")
-guest_json=$(api_get "stat/guest")
-voucher_json=$(api_get "stat/voucher")
+api_get "stat/sta"
+sta_json="$api_response"
+api_get "stat/guest"
+guest_json="$api_response"
+api_get "stat/voucher"
+voucher_json="$api_response"
 
 sta_rc=$(echo "$sta_json" | jq -r '.meta.rc // "error"' 2>/dev/null)
 guest_rc=$(echo "$guest_json" | jq -r '.meta.rc // "error"' 2>/dev/null)
@@ -364,13 +377,11 @@ voucher_rc=$(echo "$voucher_json" | jq -r '.meta.rc // "error"' 2>/dev/null)
 
 # Startup availability check: every endpoint this script works with must
 # answer before the menu is drawn, so a controller that is already down is
-# caught here instead of halfway through an action. do_login's own "exit 1"
-# on failed re-authentication only kills the subshell of the api_get/
-# api_post call that triggered it (command substitution), so it never
-# aborts this script by itself -- this loop is what stops it, from the main
-# body. It only covers startup: if the controller goes away later, with the
-# menu already open, api_get returns an empty body and the action reports
-# no results rather than an error.
+# caught here instead of halfway through an action. A failed re-login makes
+# api_get/api_post return an empty result and never aborts this script by
+# itself -- this loop is what stops it. It only covers startup: if the
+# controller goes away later, with the menu already open, the action reports
+# the failure and goes on.
 for endpoint_rc in "stat/sta:$sta_rc" "stat/guest:$guest_rc" "stat/voucher:$voucher_rc"; do
     if [[ "${endpoint_rc#*:}" != "ok" ]]; then
         log "ERROR: ${endpoint_rc%%:*} query failed, retry later -abort"
@@ -511,8 +522,8 @@ interactive_delete_unused() {
         local voucher_code delete_rc
         voucher_code=$(echo "$voucher_json" | jq -r --arg id "$voucher_id" \
             '.data[] | select(._id == $id) | .code' 2>/dev/null)
-        delete_rc=$(api_post "cmd/hotspot" "{\"cmd\":\"delete-voucher\",\"_id\":\"${voucher_id}\"}" \
-            | jq -r '.meta.rc // "error"' 2>/dev/null)
+        api_post "cmd/hotspot" "{\"cmd\":\"delete-voucher\",\"_id\":\"${voucher_id}\"}"
+        delete_rc="$api_rc"
         [ "$delete_rc" = "ok" ] \
             && log "INFO: Deleted voucher: $voucher_code" \
             || log "WARNING: Failed to delete voucher: $voucher_code -alert"
@@ -539,7 +550,8 @@ interactive_forget_no_voucher() {
     fi
 
     local all_users_json
-    all_users_json=$(api_get "rest/user")
+    api_get "rest/user"
+    all_users_json="$api_response"
     local all_users_rc
     all_users_rc=$(echo "$all_users_json" | jq -r '.meta.rc // "error"' 2>/dev/null)
     if [ "$all_users_rc" != "ok" ]; then
@@ -597,9 +609,9 @@ interactive_forget_no_voucher() {
     echo ""
     for mac_addr in "${novoucher_macs[@]}"; do
         local forget_rc
-        forget_rc=$(api_post "cmd/stamgr" \
-            "{\"cmd\":\"forget-sta\",\"macs\":[\"${mac_addr}\"]}" \
-            | jq -r '.meta.rc // "error"' 2>/dev/null)
+        api_post "cmd/stamgr" \
+            "{\"cmd\":\"forget-sta\",\"macs\":[\"${mac_addr}\"]}"
+        forget_rc="$api_rc"
         [ "$forget_rc" = "ok" ] \
             && log "INFO: Forgotten: $mac_addr" \
             || log "WARNING: Failed to forget: $mac_addr -alert"
@@ -672,8 +684,8 @@ interactive_delete_expired() {
         voucher_code=$(echo "$voucher_json" | jq -r --arg id "$voucher_id" \
             '.data[] | select(._id == $id) | .code' 2>/dev/null)
 
-        delete_rc=$(api_post "cmd/hotspot" "{\"cmd\":\"delete-voucher\",\"_id\":\"${voucher_id}\"}" \
-            | jq -r '.meta.rc // "error"' 2>/dev/null)
+        api_post "cmd/hotspot" "{\"cmd\":\"delete-voucher\",\"_id\":\"${voucher_id}\"}"
+        delete_rc="$api_rc"
         if [ "$delete_rc" = "ok" ]; then
             log "INFO: Deleted voucher: $voucher_code"
         else
@@ -685,9 +697,9 @@ interactive_delete_expired() {
             [ -z "$mac_addr" ] && continue
             is_managed_mac "$mac_addr" && continue
             local unauth_rc
-            unauth_rc=$(api_post "cmd/stamgr" \
-                "{\"cmd\":\"unauthorize-guest\",\"mac\":\"${mac_addr}\"}" \
-                | jq -r '.meta.rc // "error"' 2>/dev/null)
+            api_post "cmd/stamgr" \
+                "{\"cmd\":\"unauthorize-guest\",\"mac\":\"${mac_addr}\"}"
+            unauth_rc="$api_rc"
             [ "$unauth_rc" = "ok" ] \
                 && log "INFO: Revoked: $mac_addr" \
                 || log "INFO: no active session: $mac_addr"
@@ -701,9 +713,9 @@ interactive_delete_expired() {
             [ -z "$mac_addr" ] && continue
             is_managed_mac "$mac_addr" && continue
             local forget_rc
-            forget_rc=$(api_post "cmd/stamgr" \
-                "{\"cmd\":\"forget-sta\",\"macs\":[\"${mac_addr}\"]}" \
-                | jq -r '.meta.rc // "error"' 2>/dev/null)
+            api_post "cmd/stamgr" \
+                "{\"cmd\":\"forget-sta\",\"macs\":[\"${mac_addr}\"]}"
+            forget_rc="$api_rc"
             [ "$forget_rc" = "ok" ] \
                 && log "INFO: Forgotten: $mac_addr" \
                 || log "WARNING: Failed to forget: $mac_addr -alert"
@@ -902,8 +914,8 @@ interactive_revoke_by_code() {
 
     if [ -n "$voucher_id" ]; then
         local delete_rc
-        delete_rc=$(api_post "cmd/hotspot" "{\"cmd\":\"delete-voucher\",\"_id\":\"${voucher_id}\"}" \
-            | jq -r '.meta.rc // "error"' 2>/dev/null)
+        api_post "cmd/hotspot" "{\"cmd\":\"delete-voucher\",\"_id\":\"${voucher_id}\"}"
+        delete_rc="$api_rc"
         [ "$delete_rc" = "ok" ] \
             && log "INFO: Deleted voucher: $target_code" \
             || { log "WARNING: voucher $target_code not deleted (rc=$delete_rc) -alert"; delete_failed=1; }
@@ -929,9 +941,9 @@ interactive_revoke_by_code() {
 
         if [ -n "$is_active" ]; then
             local unauth_rc
-            unauth_rc=$(api_post "cmd/stamgr" \
-                "{\"cmd\":\"unauthorize-guest\",\"mac\":\"${mac_addr}\"}" \
-                | jq -r '.meta.rc // "error"' 2>/dev/null)
+            api_post "cmd/stamgr" \
+                "{\"cmd\":\"unauthorize-guest\",\"mac\":\"${mac_addr}\"}"
+            unauth_rc="$api_rc"
             if [ "$unauth_rc" = "ok" ]; then
                 log "INFO: Revoked: $mac_addr"
             else
@@ -942,9 +954,9 @@ interactive_revoke_by_code() {
 
         if [[ -n "$is_active" || -n "$is_guest" ]]; then
             local forget_rc
-            forget_rc=$(api_post "cmd/stamgr" \
-                "{\"cmd\":\"forget-sta\",\"macs\":[\"${mac_addr}\"]}" \
-                | jq -r '.meta.rc // "error"' 2>/dev/null)
+            api_post "cmd/stamgr" \
+                "{\"cmd\":\"forget-sta\",\"macs\":[\"${mac_addr}\"]}"
+            forget_rc="$api_rc"
             if [ "$forget_rc" = "ok" ]; then
                 log "INFO: Forgotten: $mac_addr"
             else
@@ -1049,17 +1061,17 @@ interactive_forget_flagged() {
         mac_addr=$(echo "$sta_row" | awk -F'\t' '{print $1}')
 
         local unauth_rc
-        unauth_rc=$(api_post "cmd/stamgr" \
-            "{\"cmd\":\"unauthorize-guest\",\"mac\":\"${mac_addr}\"}" \
-            | jq -r '.meta.rc // "error"' 2>/dev/null)
+        api_post "cmd/stamgr" \
+            "{\"cmd\":\"unauthorize-guest\",\"mac\":\"${mac_addr}\"}"
+        unauth_rc="$api_rc"
         [ "$unauth_rc" = "ok" ] \
             && log "INFO: Revoked: $mac_addr" \
             || log "INFO: no active session: $mac_addr"
 
         local forget_rc
-        forget_rc=$(api_post "cmd/stamgr" \
-            "{\"cmd\":\"forget-sta\",\"macs\":[\"${mac_addr}\"]}" \
-            | jq -r '.meta.rc // "error"' 2>/dev/null)
+        api_post "cmd/stamgr" \
+            "{\"cmd\":\"forget-sta\",\"macs\":[\"${mac_addr}\"]}"
+        forget_rc="$api_rc"
         [ "$forget_rc" = "ok" ] \
             && log "INFO: Forgotten: $mac_addr" \
             || log "WARNING: Failed to forget: $mac_addr -alert"
@@ -1125,8 +1137,8 @@ interactive_purge_all() {
         [ -z "$voucher_id" ] && continue
         voucher_code=$(echo "$voucher_json" | jq -r --arg id "$voucher_id" \
             '.data[] | select(._id == $id) | .code' 2>/dev/null)
-        delete_rc=$(api_post "cmd/hotspot" "{\"cmd\":\"delete-voucher\",\"_id\":\"${voucher_id}\"}" \
-            | jq -r '.meta.rc // "error"' 2>/dev/null)
+        api_post "cmd/hotspot" "{\"cmd\":\"delete-voucher\",\"_id\":\"${voucher_id}\"}"
+        delete_rc="$api_rc"
         [ "$delete_rc" = "ok" ] \
             && log "INFO: Deleted voucher: $voucher_code" \
             || log "WARNING: Failed to delete voucher: $voucher_code -alert"
@@ -1136,9 +1148,9 @@ interactive_purge_all() {
     while IFS= read -r mac_addr; do
         [ -z "$mac_addr" ] && continue
         is_managed_mac "$mac_addr" && continue
-        unauth_rc=$(api_post "cmd/stamgr" \
-            "{\"cmd\":\"unauthorize-guest\",\"mac\":\"${mac_addr}\"}" \
-            | jq -r '.meta.rc // "error"' 2>/dev/null)
+        api_post "cmd/stamgr" \
+            "{\"cmd\":\"unauthorize-guest\",\"mac\":\"${mac_addr}\"}"
+        unauth_rc="$api_rc"
         [ "$unauth_rc" = "ok" ] \
             && log "INFO: Revoked: $mac_addr" \
             || log "INFO: no active session: $mac_addr"
@@ -1148,9 +1160,9 @@ interactive_purge_all() {
         [ -z "$mac_addr" ] && continue
         is_managed_mac "$mac_addr" && continue
         local forget_rc
-        forget_rc=$(api_post "cmd/stamgr" \
-            "{\"cmd\":\"forget-sta\",\"macs\":[\"${mac_addr}\"]}" \
-            | jq -r '.meta.rc // "error"' 2>/dev/null)
+        api_post "cmd/stamgr" \
+            "{\"cmd\":\"forget-sta\",\"macs\":[\"${mac_addr}\"]}"
+        forget_rc="$api_rc"
         [ "$forget_rc" = "ok" ] \
             && log "INFO: Forgotten: $mac_addr" \
             || log "WARNING: Failed to forget: $mac_addr -alert"

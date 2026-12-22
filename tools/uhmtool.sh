@@ -191,7 +191,7 @@ if ! source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/uhmenv.sh" 2>/dev/n
     json_error "cannot load uhmenv.sh"
     exit 1
 fi
-env_keys='UNIFI_HOTSPOT_ENABLED BLOCKDHCP_GRACE_SECONDS UHM_MACAUTH UHM_GRACE UHM_QUEUE UHM_ESSID ACL_BLOCK_FILE ACL_PATH PYDHCPD_LEASES UNIFI_CONTROLLER_URL UNIFI_USERNAME UNIFI_PASSWORD UNIFI_TYPE UNIFI_SITE UNIFI_CERT_PIN'
+env_keys='UNIFI_HOTSPOT_ENABLED BLOCKDHCP_GRACE_SECONDS UHM_MACAUTH UHM_GRACE UHM_QUEUE UHM_ESSID ACL_BLOCK_FILE ACL_PATH PYDHCPD_LEASES UNIFI_CONTROLLER_URL UNIFI_USERNAME UNIFI_PASSWORD UNIFI_TYPE UNIFI_SITE UNIFI_CERT_PIN UHM_API_TIMEOUT_SECONDS'
 
 # The log group only needs the log file, which has no
 # credentials in it. Loading the configuration is deferred to the groups
@@ -269,6 +269,13 @@ load_env() {
         key_errors+=("UNIFI_SITE not set")
     elif [[ ! "$UNIFI_SITE" =~ ^[a-zA-Z0-9._-]+$ ]]; then
         key_errors+=("UNIFI_SITE invalid characters")
+    fi
+    if ! grep -q "^UHM_API_TIMEOUT_SECONDS=" "$uhm_env"; then
+        key_errors+=("UHM_API_TIMEOUT_SECONDS missing line")
+    elif [[ -z "${UHM_API_TIMEOUT_SECONDS:-}" ]]; then
+        key_errors+=("UHM_API_TIMEOUT_SECONDS not set")
+    elif ! [[ "$UHM_API_TIMEOUT_SECONDS" =~ $UH_UINT ]] || [[ "$UHM_API_TIMEOUT_SECONDS" == 0 ]]; then
+        key_errors+=("UHM_API_TIMEOUT_SECONDS invalid seconds")
     fi
     if [[ "${UNIFI_HOTSPOT_ENABLED:-}" == true ]]; then
         if ! grep -q "^UHM_ESSID=" "$uhm_env"; then
@@ -1030,7 +1037,7 @@ api_get() {
 
     [[ -n "${UNIFI_CERT_PIN:-}" ]] && tls_opts=(-k --pinnedpubkey "$UNIFI_CERT_PIN")
     curl -s "${tls_opts[@]}" -X GET \
-        --connect-timeout 10 --max-time 30 \
+        --connect-timeout 10 --max-time "$UHM_API_TIMEOUT_SECONDS" \
         -H @- \
         "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie"
 }

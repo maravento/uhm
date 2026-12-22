@@ -327,7 +327,7 @@ acl_prepare() {
     done
 }
 
-# Repairs mode and owner of an existing ACL object, per Autorreparación
+# Repairs mode and owner of an existing ACL object
 acl_fix_perms() {
     local acl_path="$1" want_mode="$2" cur_mode cur_owner
     cur_mode=$(stat -c '%a' -- "$acl_path" 2>/dev/null) || {
@@ -401,7 +401,7 @@ normalize_acl_file() {
     fi
 
     if [[ -n "$line_pattern" ]]; then
-        tmp_file=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
+        tmp_file=$(mktemp "${acl_file}.XXXXXX") || { log "ERROR: cannot create temp file; check space -abort"; exit 1; }
         temp_files+=("$tmp_file")
         while IFS= read -r acl_line || [ -n "$acl_line" ]; do
             line_number=$((line_number + 1))
@@ -453,7 +453,7 @@ order_acl_list() {
     local acl_file="$1" tmp_file before_count after_count
     shift
     [ -s "$acl_file" ] || return 0
-    tmp_file=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
+    tmp_file=$(mktemp "${acl_file}.XXXXXX") || { log "ERROR: cannot create temp file; check space -abort"; exit 1; }
     temp_files+=("$tmp_file")
     if ! sort "$@" -- "$acl_file" | uniq > "$tmp_file"; then
         log "ERROR: cannot sort $(basename "$acl_file") -abort"
@@ -533,7 +533,7 @@ dedup_mac_vs() {
         other_macs=$( { grep -hE '^#?a;' "$@" 2>/dev/null || true; } | awk -F';' '{print tolower($2)}' | sort -u )
     fi
     local tmp_file dropped_count mac_addr
-    tmp_file=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
+    tmp_file=$(mktemp "${acl_file}.XXXXXX") || { log "ERROR: cannot create temp file; check space -abort"; exit 1; }
     temp_files+=("${tmp_file}")
     dropped_count=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
     temp_files+=("${dropped_count}")
@@ -559,7 +559,7 @@ dedup_mac_vs() {
             done < "$dropped_count"
         else
             while IFS= read -r mac_addr; do
-                log "WARNING: dup MAC '$mac_addr' write failed -alert"
+                log "WARNING: duplicate MAC $mac_addr not removed -alert"
             done < "$dropped_count"
         fi
     fi
@@ -578,7 +578,7 @@ dedup_uhm_auth() {
         mac_wins=$( { grep -hE '^#?a;' "${acl_mac_files[@]}" 2>/dev/null || true; } | awk -F';' '{print tolower($2)}' | sort -u )
     fi
     local tmp_file dropped_count mac_addr
-    tmp_file=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
+    tmp_file=$(mktemp "${UHM_MACAUTH}.XXXXXX") || { log "ERROR: cannot create temp file; check space -abort"; exit 1; }
     temp_files+=("${tmp_file}")
     dropped_count=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
     temp_files+=("${dropped_count}")
@@ -606,7 +606,7 @@ dedup_uhm_auth() {
             done < "$dropped_count"
         else
             while IFS= read -r mac_addr; do
-                log "WARNING: dup MAC '$mac_addr' write failed -alert"
+                log "WARNING: duplicate MAC $mac_addr not removed -alert"
             done < "$dropped_count"
         fi
     fi
@@ -1022,7 +1022,7 @@ check_mac_ip_ranges
 expire_grace_entries() {
     [ ! -f "$UHM_GRACE" ] && return
     local file_temp now_epoch lease_age acl_status mac_addr client_ip client_name entry_epoch
-    file_temp=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
+    file_temp=$(mktemp "${UHM_GRACE}.XXXXXX") || { log "ERROR: cannot create temp file; check space -abort"; exit 1; }
     temp_files+=("${file_temp}")
     now_epoch=$(date +%s)
     # Malformed lines (bad status/MAC/epoch) are discarded here, not kept --
@@ -1084,7 +1084,7 @@ is_pydhcp() {
         set +o pipefail
 
         local temp_leases
-        temp_leases=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
+        temp_leases=$(mktemp "${leases_file}.XXXXXX") || { log "ERROR: cannot create temp file; check space -abort"; exit 1; }
         temp_files+=("$temp_leases")
         local current_lease=""
         local lease_content=""
@@ -1412,7 +1412,7 @@ drain_lease_queue() {
     [[ ! -f "$dhcpd_leases" ]] && { : > "$UHM_QUEUE"; return; }
 
     local tmp_file removed_count=0
-    tmp_file=$(mktemp) || { log "ERROR: cannot create temp file; check /tmp -abort"; exit 1; }
+    tmp_file=$(mktemp "${dhcpd_leases}.XXXXXX") || { log "ERROR: cannot create temp file; check space -abort"; exit 1; }
     temp_files+=("${tmp_file}")
     local queue_macs
     queue_macs=$(tr '[:upper:]' '[:lower:]' < "$UHM_QUEUE" | sort -u)
