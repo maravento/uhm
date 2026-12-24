@@ -715,7 +715,7 @@ fw_write() {
     (umask 077; : >> "$fw_lock")
     exec 202>"$fw_lock"
     flock -w 10 202 || { json_error "toggles.conf busy"; return 1; }
-    if ! grep -qE "^${fw_key}=(on|off)$" "$fw_conf"; then
+    if ! grep -qE "^${fw_key}=(on|off)"$'\r?$' "$fw_conf"; then
         flock -u 202
         json_error "unknown switch"
         return 1

@@ -851,7 +851,7 @@ iptables -A INPUT -i "$WAN_IFACE" -p udp --dport 10001 -j ACCEPT
 # 53    UDP - DNS (local on gateway)
 # 123   UDP - NTP
 # 10001 UDP - device discovery
-# Removed (administrative/internal only):
+# Not opened (administrative/internal only):
 # 8443  TCP - GUI/API admin access
 # 8444  TCP - UniFi OS HTTPS GUI admin
 # 11443 TCP - UniFi OS self-hosted GUI admin

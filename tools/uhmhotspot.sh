@@ -68,7 +68,7 @@ if ! : > "$log_file" 2>/dev/null; then
 fi
 
 # log file perms: this log carries client MAC addresses, hostnames and
-# voucher codes, so it gets the same 640 root:adm as the shared uhm.log
+# voucher codes, so it stays 640 root:adm, closed to the web panel,
 # instead of whatever the umask leaves behind.
 log_stat=$(stat -c '%U %G %a' "$log_file" 2>/dev/null || true)
 case "$log_stat" in

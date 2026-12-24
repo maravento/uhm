@@ -3,11 +3,12 @@
  * uhm web API — single endpoint for the panel tabs
  * FILE: api.php
  *
- * Every answer comes from uhmtool.sh, invoked through sudo. The web user
- * never reads or writes a root-owned file directly.
+ * Log requests read /var/log/uhm.log here, without sudo: the file is
+ * root:www-data 640. Every other answer comes from uhmtool.sh, invoked
+ * through sudo. The web user never writes a root-owned file directly.
  *
  * Params:
- *   ?g=log&a=tail&pos=N&lines=N   Read the log from a byte offset
+ *   ?g=log&a=tail&pos=N&lines=N&id=ID  Log from a byte offset; ID from tail
  *   ?g=log&a=grep&q=TERM          Search every rotation, .gz included
  *   ?g=log&a=status               uhmd service state
  *   ?g=acl&a=list                 Editable ACL files
@@ -27,6 +28,9 @@ header('Cache-Control: no-store');
 
 define('UHM_TOOL', '/etc/uhm/tools/uhmtool.sh');
 define('MAX_BODY_BYTES', 1048576);
+define('UHM_LOG', '/var/log/uhm.log');
+define('MAX_GREP_LINES', 3000);
+define('GREP_SECONDS', 20);
 
 $actions = [
     'log'    => ['tail', 'grep', 'status'],
@@ -51,11 +55,164 @@ function fail(string $message, int $code = 400): void {
     exit;
 }
 
+function send(array $data): void {
+    echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    exit;
+}
+
+// Last $count lines of the first $size bytes of a file, read backwards so the
+// whole file is never loaded.
+function last_lines(string $path, int $size, int $count): string {
+    $handle = @fopen($path, 'rb');
+    if ($handle === false) {
+        return '';
+    }
+    $data = '';
+    $pos = $size;
+    while ($pos > 0 && substr_count($data, "\n") <= $count) {
+        $step = min(65536, $pos);
+        $pos -= $step;
+        fseek($handle, $pos);
+        $data = (string) fread($handle, $step) . $data;
+    }
+    fclose($handle);
+    preg_match_all('/[^\n]*\n|[^\n]+$/D', $data, $found);
+    return implode('', array_slice($found[0], -$count));
+}
+
+function log_rows(array $lines): array {
+    $stamp = '\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}';
+    $rows = [];
+    foreach ($lines as $line) {
+        if (preg_match('/^(' . $stamp . ') (INFO|WARNING|ERROR): (.*)/', $line, $m)) {
+            $rows[] = ['ts' => $m[1], 'level' => $m[2], 'msg' => $m[3]];
+        } elseif (preg_match('/^(' . $stamp . ') (.*)/', $line, $m)) {
+            $rows[] = ['ts' => $m[1], 'level' => 'INFO', 'msg' => $m[2]];
+        }
+    }
+    return $rows;
+}
+
+// Reads by byte offset instead of following the file, so a request always
+// returns and the viewer keeps its own position between polls.
+function log_tail(string $pos_arg, string $lines_arg, string $id_arg): void {
+    $size = (int) filesize(UHM_LOG);
+    // The inode and the first line identify the file behind UHM_LOG.
+    $handle = @fopen(UHM_LOG, 'rb');
+    if ($handle === false) {
+        send(['error' => 'cannot read uhm.log']);
+    }
+    $id = md5(fstat($handle)['ino'] . ':' . fgets($handle));
+    fclose($handle);
+    $pos = preg_match('/^(0|[1-9][0-9]*)$/D', $pos_arg) && (int) $pos_arg <= $size ? (int) $pos_arg : 0;
+    if ($id_arg !== '' && $id_arg !== $id) {
+        $pos = 0;
+    }
+    $count = preg_match('/^(0|[1-9][0-9]*)$/D', $lines_arg) ? (int) $lines_arg : 200;
+    $count = max(50, min(5000, $count));
+
+    if ($pos === 0) {
+        $previous = UHM_LOG . '.1';
+        $older = is_file($previous) ? last_lines($previous, (int) filesize($previous), $count) : '';
+        $joined = $older . last_lines(UHM_LOG, $size, $count);
+        preg_match_all('/[^\n]*\n|[^\n]+$/D', $joined, $found);
+        $chunk = implode('', array_slice($found[0], -$count));
+        $rotated = true;
+    } else {
+        if ($pos >= $size) {
+            send(['rows' => [], 'pos' => $size, 'id' => $id]);
+        }
+        $chunk = (string) file_get_contents(UHM_LOG, false, null, $pos, $size - $pos);
+        $rotated = false;
+    }
+
+    // A line still being written is left for the next request.
+    $end = strrpos($chunk, "\n");
+    $partial = $end === false ? $chunk : substr($chunk, $end + 1);
+    $lines = $end === false ? [] : explode("\n", substr($chunk, 0, $end));
+    send(['rows' => log_rows($lines), 'pos' => $size - strlen($partial), 'rotated' => $rotated, 'id' => $id]);
+}
+
+// Searches every rotation, compressed ones included, oldest first.
+function log_grep(string $term): void {
+    if (!preg_match('/^[A-Za-z0-9\s.:\/@_-]+$/D', $term)) {
+        send(['error' => 'invalid search term']);
+    }
+    $size = (int) filesize(UHM_LOG);
+    $files = [];
+    for ($rotation = 7; $rotation >= 2; $rotation--) {
+        $files[] = UHM_LOG . '.' . $rotation . '.gz';
+    }
+    $files[] = UHM_LOG . '.1';
+    $files[] = UHM_LOG;
+
+    $matches = [];
+    $deadline = time() + GREP_SECONDS;
+    foreach ($files as $file) {
+        // gzopen reads plain files too.
+        $handle = is_file($file) ? @gzopen($file, 'rb') : false;
+        if ($handle === false) {
+            continue;
+        }
+        while (time() < $deadline && ($line = gzgets($handle)) !== false) {
+            if (stripos($line, $term) === false) {
+                continue;
+            }
+            $matches[] = rtrim($line, "\n");
+            if (count($matches) > MAX_GREP_LINES) {
+                array_shift($matches);
+            }
+        }
+        gzclose($handle);
+    }
+    send(['rows' => log_rows($matches), 'offset' => $size, 'grep' => true]);
+}
+
+function log_status(): void {
+    $process = proc_open(['systemctl', 'status', 'uhmd.service'], [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $pipes);
+    $output = '';
+    if (is_resource($process)) {
+        $output = (string) stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        proc_close($process);
+    }
+    $field = function (string $pattern) use ($output): string {
+        return preg_match($pattern, $output, $m) ? rtrim($m[1]) : '';
+    };
+    send([
+        'active' => (int) str_contains($output, 'Active: active (running)'),
+        'pid'    => $field('/Main PID:\s+(\d+)/'),
+        'uptime' => $field('/Active:.*;\s+(.+)/'),
+        'mem'    => $field('/Memory:\s+([^(\n]+)/'),
+        'cpu'    => $field('/CPU:\s+(.+)/'),
+        'log'    => UHM_LOG,
+    ]);
+}
+
 $group  = get_param('g');
 $action = get_param('a');
 
 if (!isset($actions[$group]) || !in_array($action, $actions[$group], true)) {
     fail('unknown action');
+}
+
+if ($group === 'log') {
+    if ($action === 'status') {
+        log_status();
+    }
+    if ($action === 'grep' && trim(get_param('q')) === '') {
+        fail('empty search term');
+    }
+    if (!is_file(UHM_LOG)) {
+        send(['error' => 'log file not found']);
+    }
+    if (!is_readable(UHM_LOG)) {
+        send(['error' => 'cannot read uhm.log']);
+    }
+    if ($action === 'grep') {
+        log_grep(trim(get_param('q')));
+    }
+    log_tail(get_param('pos', '0'), get_param('lines', '200'), get_param('id'));
 }
 
 // Arguments are passed as a separate argv entry each, never interpolated
@@ -64,16 +221,6 @@ $args = [$group, '--' . $action];
 $body = null;
 
 switch ($group . ':' . $action) {
-    case 'log:tail':
-        $pos   = get_param('pos', '0');
-        $lines = get_param('lines', '200');
-        if (!ctype_digit($pos))   { $pos = '0'; }
-        if (!ctype_digit($lines)) { $lines = '200'; }
-        $args[] = $pos;
-        $args[] = $lines;
-        break;
-
-    case 'log:grep':
     case 'report:mac':
     case 'report:search':
         $query = trim(get_param('q'));

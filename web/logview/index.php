@@ -3,7 +3,7 @@
  * LogView — uhm log viewer
  * FILE: logview/index.php
  *
- * Reads /var/log/uhm.log through ../api.php, which calls uhmtool.sh.
+ * Reads /var/log/uhm.log through ../api.php.
  * Polling is done by byte offset, so the page never holds a file open.
  */
 
@@ -225,7 +225,7 @@ html,body{height:100%;margin:0;background:var(--bg,#fff)}
 <script>
 (function(){
 var API='../api.php';
-var ALL=[],CUR=[],fOff=0,live=true,pTmr=null,grep=false,loading=false,nrc=0;
+var ALL=[],CUR=[],fOff=0,fId='',live=true,pTmr=null,grep=false,loading=false,nrc=0;
 var PI=1000,MR=5000,RC=1000;
 var ctrl=null;
 var pCtrl=null,pTo=null,pGen=0,PT=15000;
@@ -292,7 +292,7 @@ window.uhRL=function(){
   }
   fj(API+'?g=log&a=tail&pos=0&lines='+ln).then(function(d){
     if(d.error){showLoadError(d.error);return}
-    ALL=bi(d.rows||[]).reverse();fOff=d.pos||0;uhAF();ucs();loading=false;
+    ALL=bi(d.rows||[]).reverse();fOff=d.pos||0;fId=d.id||'';uhAF();ucs();loading=false;
     document.getElementById('uhLL').textContent=live?'LIVE':'PAUSED';
     if(live)sP();
   }).catch(function(e){
@@ -302,24 +302,28 @@ window.uhRL=function(){
 };
 
 function pRel(){if(pTo){clearTimeout(pTo);pTo=null}pCtrl=null}
+// False while the browser is hidden or the panel hides this module's frame.
+function shown(){var f=window.frameElement;return !document.hidden&&(!f||getComputedStyle(f).visibility!=='hidden')}
 function poll(){
-  if(!live||grep||pCtrl)return;
+  if(!live||grep||pCtrl||!shown())return;
   var tw=document.getElementById('uhTW'),sp=tw.scrollTop;
   var c=new AbortController(),g=pGen;pCtrl=c;
   pTo=setTimeout(function(){c.abort()},PT);
-  fetch(API+'?g=log&a=tail&pos='+fOff+'&lines=200',{signal:c.signal}).then(function(r){return r.json()}).then(function(d){
+  fetch(API+'?g=log&a=tail&pos='+fOff+'&lines='+document.getElementById('uhLn').value+'&id='+fId,{signal:c.signal}).then(function(r){return r.json()}).then(function(d){
     if(g!==pGen)return;
     pRel();
     if(d.error)return;
+    fId=d.id||'';
     var indicator=document.getElementById('uhLL'),recovering=indicator.textContent==='ERROR';
     indicator.textContent='LIVE';
     if(recovering&&!d.rotated)uhAF(0);
+    if(d.rotated&&!d.pos&&!recovering){fOff=0;return}
     if(d.rotated){ALL=[];nrc=0;fOff=d.pos;uhAF(0);ucs()}
     if(!d.rows||!d.rows.length)return;
     var nr=bi(d.rows.reverse());fOff=d.pos;
     if(!nr.length)return;
     ALL=nr.concat(ALL);if(ALL.length>MR)ALL=ALL.slice(0,MR);nrc+=nr.length;
-    if(sp>50&&!recovering){document.getElementById('uhNC').textContent=nrc;document.getElementById('uhNB').style.display='block'}
+    if(sp>50&&!recovering&&!d.rotated){document.getElementById('uhNC').textContent=nrc;document.getElementById('uhNB').style.display='block'}
     else{uhAF(nr.length);ucs()}
   }).catch(function(){if(pCtrl===c)pRel()});
 }
@@ -376,7 +380,7 @@ document.addEventListener('visibilitychange',function(){
   if(document.hidden)cP();else if(live&&!grep)sP();
 });
 
-pS();setInterval(pS,30000);uhBS();uhRL();
+pS();setInterval(function(){if(shown())pS()},30000);uhBS();uhRL();
 })();
 </script>
 </body>

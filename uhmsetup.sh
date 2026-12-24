@@ -391,6 +391,13 @@ retry_cmd() {
     done
 }
 
+# Refresh the package lists once per run, before the first installation
+refresh_packages() {
+    [ -z "${lists_refreshed:-}" ] || return 0
+    lists_refreshed=1
+    retry_cmd "update package lists" apt-get -qq update || log "WARNING: cannot update package lists -alert"
+}
+
 # UPDATE CHECKS
 # Helpers that stage, check, apply and roll back an update
 update_error() {
@@ -819,6 +826,7 @@ install_apt_deps() {
     (( ${#missing_pkgs[@]} == 0 )) && return 0
     check_ipv4_interfaces
     check_internet
+    refresh_packages
     retry_cmd "install packages" env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "${missing_pkgs[@]}" \
         || abort_failed_packages "${missing_pkgs[@]}"
     for dep_pkg in "${missing_pkgs[@]}"; do info "installed $dep_pkg"; done
@@ -2401,7 +2409,7 @@ remove_web() {
 }
 
 # APACHE LOGROTATE
-# Apache keeps 14 rotations by default; the projects keep 7
+# Apache rotates daily and keeps 14 by default; the projects, weekly and 7
 set_apache_logrotate() {
     local apache_rotate="/etc/logrotate.d/apache2"
     # Replaced, not edited; the package rotation and reload are kept.
@@ -2411,7 +2419,7 @@ set_apache_logrotate() {
     fi
     if ! cat > "$apache_rotate" <<'EOF'
 /var/log/apache2/*.log {
-    daily
+    weekly
     rotate 7
     compress
     delaycompress
@@ -2449,12 +2457,18 @@ install_logrotate() {
     # Ensure the shared log file exists with correct permissions from install
     # time, instead of leaving it to whichever of uhmd.sh/uhmreload.sh/
     # uhmleases.sh happens to create it first (tee -a defaults) or waiting for
-    # logrotate's first cycle (create 640 root adm only applies on rotation).
+    # logrotate's first cycle (create 640 root www-data only applies on rotation).
     if [[ ! -f "$uhm_log_file" ]]; then
         touch "$uhm_log_file" || return 1
     fi
     chmod 640 "$uhm_log_file" || return 1
-    chown root:adm "$uhm_log_file" 2>/dev/null || chown root:root "$uhm_log_file" || return 1
+    chown root:www-data "$uhm_log_file" || return 1
+    # Rotations already on disk: the web panel reads and searches them too.
+    local rotated_log
+    for rotated_log in "$uhm_log_file".*; do
+        [[ -f "$rotated_log" ]] || continue
+        chmod 640 "$rotated_log" && chown root:www-data "$rotated_log" || return 1
+    done
 
     if [[ ! -f "$logrotate_file" && "$report_mode" == warn ]]; then
         warn "$(basename "$logrotate_file") missing -alert"
@@ -2467,7 +2481,7 @@ ${uhm_log_file} {
     delaycompress
     missingok
     notifempty
-    create 640 root adm
+    create 640 root www-data
 }
 EOF
     [ "$?" -eq 0 ] || return 1
@@ -2560,6 +2574,7 @@ install_apache2() {
         info "apache2 already present"
     else
         check_internet
+        refresh_packages
         retry_cmd "install packages" env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y "${missing_pkgs[@]}" \
             || abort_failed_packages "${missing_pkgs[@]}"
         systemctl enable apache2 &>/dev/null || true
@@ -2569,6 +2584,7 @@ install_apache2() {
         return 0
     fi
     # apache2-doc breaks after apache2 installs or upgrades
+    refresh_packages
     retry_cmd "install packages" env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --reinstall apache2-doc \
         || abort "cannot reinstall apache2-doc -abort"
 }
@@ -2822,7 +2838,7 @@ do_update() {
         fi
     done
     update_file "$repo_service" "$service_dest" 644 root:root
-    update_target "$uhm_log_file" 640 root:adm
+    update_target "$uhm_log_file" 640 root:www-data
     update_target "$logrotate_file"
     update_target "$update_cron_file"
     update_target "${update_cron_file}.lock" 600

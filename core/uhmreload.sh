@@ -41,9 +41,9 @@ log() {
 # log file perms (as installed by uhmsetup.sh)
 log_stat=$(stat -c '%U %G %a' "$log_file" 2>/dev/null || true)
 case "$log_stat" in
-    ""|"root adm 640"|"root root 640") ;;
+    ""|"root www-data 640") ;;
     *)
-        if { chown root:adm "$log_file" 2>/dev/null || chown root:root "$log_file" 2>/dev/null; } &&
+        if chown root:www-data "$log_file" 2>/dev/null &&
            chmod 640 "$log_file" 2>/dev/null; then
             log "INFO: uhm.log perms fixed -fixed"
         else
