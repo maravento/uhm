@@ -740,15 +740,11 @@ register_project_cron() {
 
 # SERVICES WATCHDOG
 # Shared by PyDHCP, Proxymon, SMBStack and UHM, and downloaded from vault.
-# --install keeps the one already present; --update replaces it. A failure
-# never aborts the installer: the project works without the watchdog.
+# --install and --update replace the one already present. A failure never
+# aborts the installer: the project works without the watchdog.
 install_serviceswatch() {
     local watch_url="https://raw.githubusercontent.com/maravento/vault/refs/heads/master/scripts/bash/serviceswatch.sh"
     local watch_tmp watch_code watch_rc=0 watch_ok=0
-    if [ "$1" = install ] && [ -f /etc/scr/serviceswatch.sh ] && [ -f /etc/cron.d/serviceswatch ]; then
-        info "serviceswatch already installed"
-        return 0
-    fi
     if watch_tmp=$(mktemp); then
         watch_code=$(retry_cmd "download serviceswatch" curl -fsL --connect-timeout 15 --max-time 60 \
             -w '%{http_code}' -o "$watch_tmp" "$watch_url") || watch_rc=$?
@@ -2766,7 +2762,7 @@ EOF
     install_logrotate
     install_systemd_service
     register_project_cron || abort "cannot write uhm cron -abort"
-    install_serviceswatch install
+    install_serviceswatch
     install_web
 
     final_sanity_check
@@ -2869,7 +2865,7 @@ do_update() {
     register_project_cron \
         || update_error "cannot regenerate uhm cron"
     update_finish
-    install_serviceswatch update
+    install_serviceswatch
     info "update complete"
 }
 
@@ -2990,10 +2986,6 @@ perform_remove() {
         info "Logs removed"
     else
         info "No log files found"
-    fi
-
-    if [ -f /etc/scr/serviceswatch.sh ]; then
-        bash /etc/scr/serviceswatch.sh --uninstall || warn "cannot remove serviceswatch -alert"
     fi
 
     echo "Uninstall complete"

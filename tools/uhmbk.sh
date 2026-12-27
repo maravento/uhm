@@ -188,7 +188,7 @@ do_backup() {
         if [ -e "$backup_item" ]; then
             backup_list+=("$backup_item")
         else
-            log "INFO: $(basename "$backup_item") not present"
+            log "INFO: $backup_item not found"
         fi
     done
 

@@ -576,15 +576,17 @@ while true; do
         [[ "$log_msg" == *"Could not load vouchers"* ]] && is_connectivity=1
         [[ "$log_msg" == *"API GET"* ]] && is_connectivity=1
 
-        # Generic catch-all: any other ERROR/WARNING line, from
+        # Generic catch-all: any other ERROR/WARNING line, and the INFO
+        # ones ending in -up (a service is running again), from
         # uhmd.sh or the uhmreload.sh/uhmleases.sh/uhmiptables.sh chain
         # (shared log) -- fires immediately, no streak needed.
-        if (( is_connectivity == 0 )) && { [[ "$log_msg" == ERROR:* ]] || [[ "$log_msg" == WARNING:* ]]; }; then
+        if (( is_connectivity == 0 )) && { [[ "$log_msg" == ERROR:* ]] || [[ "$log_msg" == WARNING:* ]] \
+            || [[ "$log_msg" == INFO:*" -up" ]]; }; then
             now_epoch=$(date +%s)
             if [[ "$log_msg" == "$last_generic_msg" ]] && (( now_epoch - last_generic_time < dedup_window )); then
                 dup_text="${log_msg#* }"
                 case "$dup_text" in
-                    *" -abort"|*" -alert"|*" -fallback"|*" -skip"|*" -retry"|*" -fixed")
+                    *" -abort"|*" -alert"|*" -fallback"|*" -skip"|*" -retry"|*" -fixed"|*" -up")
                         dup_text="${dup_text% -*}" ;;
                 esac
                 dup_line="INFO: dup alert: $dup_text"

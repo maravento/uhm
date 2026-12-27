@@ -1394,7 +1394,7 @@ class "blockdhcp" {
                 log "WARNING: pydhcpd down even with backup config -alert"
                 pydhcpd_start_failed=1
             else
-                log "INFO: pydhcpd recovered with backup config"
+                log "INFO: pydhcpd recovered with backup config -up"
             fi
         else
             log "WARNING: no backup config found -alert"
