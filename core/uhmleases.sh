@@ -911,6 +911,7 @@ fi
 unset key_errors key_error env_key
 
 # FALLBACK
+# Keep defensive defaults after key validation
 if [[ -z "${DAEMON_USER:-}" ]]; then
     log "WARNING: DAEMON_USER defaults to pydhcpd -fallback"
     DAEMON_USER="${DAEMON_USER:-pydhcpd}"
@@ -1428,7 +1429,7 @@ drain_lease_queue() {
                 in_block=0
                 local lease_mac
                 lease_mac=$(echo "$block_line" | { grep -oiE "$UH_MAC_RE" || true; } | head -1 | tr '[:upper:]' '[:lower:]')
-                if [[ -n "$lease_mac" ]] && echo "$queue_macs" | grep -qxF "$lease_mac"; then
+                if [[ -n "$lease_mac" ]] && grep -qxF "$lease_mac" <<< "$queue_macs"; then
                     log "INFO: removing $lease_mac from leases"
                     (( removed_count++ )) || true
                 else

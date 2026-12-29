@@ -1122,7 +1122,7 @@ dedup_mac_lists() {
             local block_mac block_ip block_name field_count
             IFS=';' read -r _ block_mac block_ip block_name _ <<< "$env_line"
             block_mac="${block_mac,,}"
-            if echo "$all_macs" | grep -qxF -- "$block_mac"; then
+            if grep -qxF -- "$block_mac" <<< "$all_macs"; then
                 log "INFO: duplicate $block_mac removed from blockdhcp.txt"
                 continue
             fi

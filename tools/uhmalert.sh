@@ -216,6 +216,10 @@ install_rollback() {
     exit "$exit_code"
 }
 
+# ------------------------------------------------------------------------------
+# INSTALL
+# ------------------------------------------------------------------------------
+
 install_module() {
     local gen_topic
     created_unit=0
@@ -317,6 +321,10 @@ UNITEOF
     echo "topic above to start receiving alerts on this device"
     echo ""
 }
+
+# ------------------------------------------------------------------------------
+# UNINSTALL
+# ------------------------------------------------------------------------------
 
 uninstall_module() {
     log "INFO: stopping and disabling uhmalert.service"

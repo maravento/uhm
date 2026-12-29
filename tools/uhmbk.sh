@@ -489,6 +489,7 @@ unset env_specs env_spec env_path env_owner_want env_perms_want
 unset env_owner env_perms
 
 # LOAD_CONF
+# Load the shared reader and select BACKUP_DIR
 if ! source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/uhmenv.sh" 2>/dev/null; then
     log "ERROR: cannot load uhmenv.sh -abort"
     exit 1
@@ -496,6 +497,7 @@ fi
 env_keys='BACKUP_DIR'
 unset BACKUP_DIR
 # LOAD
+# Use the fixed restore directory or read BACKUP_DIR from the environment file
 if [ "${1:-}" = "--restore" ]; then
     BACKUP_DIR="/etc/bak/uhm"
 else
@@ -503,6 +505,7 @@ else
 fi
 
 # KEY CHECK
+# Check that BACKUP_DIR resolves to the expected directory
 backup_dir="/etc/bak/uhm"
 if [[ "${BACKUP_DIR:-}" != "$backup_dir" ]] \
    || [[ "$(readlink -m -- "$backup_dir")" != "$backup_dir" ]]; then

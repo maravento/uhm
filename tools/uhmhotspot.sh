@@ -577,8 +577,8 @@ interactive_forget_no_voucher() {
         | select(.is_guest == true)
         | (.mac | ascii_downcase)
     ' 2>/dev/null | sort -u | while IFS= read -r mac_addr; do
-        echo "$guest_macs" | grep -qx "$mac_addr" && continue
-        echo "$sta_macs" | grep -qx "$mac_addr" && continue
+        grep -qx "$mac_addr" <<< "$guest_macs" && continue
+        grep -qx "$mac_addr" <<< "$sta_macs" && continue
         is_managed_mac "$mac_addr" && continue
         echo "$mac_addr"
     done)

@@ -387,7 +387,7 @@ log_status() {
     local service_active=0 service_pid="" service_uptime="" service_mem="" service_cpu="" status_out
 
     status_out=$(systemctl status uhmd.service 2>&1 || true)
-    if echo "$status_out" | grep -q 'Active: active (running)'; then
+    if grep -q 'Active: active (running)' <<< "$status_out"; then
         service_active=1
     fi
     service_pid=$(echo "$status_out" | grep -oP 'Main PID:\s+\K\d+' || true)
