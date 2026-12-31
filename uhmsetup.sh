@@ -1949,6 +1949,7 @@ run_setup_wizard() {
         [[ "$cfg_unifi_user" == [\"\']* || "$cfg_unifi_user" == *[\"\'] ]] || break
         info "Username: no quote at either end -retry"
     done
+    local pass_empty=0
     while true; do
         IFS= read -rsp " UniFi admin password: " cfg_unifi_pass \
             || abort "cannot read the UniFi password -abort"
@@ -1961,6 +1962,8 @@ run_setup_wizard() {
             continue
         fi
         [[ -n "$cfg_unifi_pass" ]] && break
+        pass_empty=$((pass_empty + 1))
+        (( pass_empty < 3 )) || abort "UniFi password cannot be empty -abort"
         info "Password cannot be empty -retry"
     done
     # uhm only supports a single controller -- discover_unifi_controller()
@@ -2513,11 +2516,10 @@ install_systemd_service() {
     fi
 }
 
-# Runs the PyDHCP installer before UHM applies its own changes.
-install_pydhcp() {
-    local pydhcp_path="${script_dir}/pydhcp"
+# Chooses the PyDHCP action and checks its settings before the LAN changes.
+check_pydhcp() {
     local pydhcp_daemon="${pydhcp_env%/*}/core/pydhcpd.py"
-    local action="--install"
+    action="--install"
 
     if [[ -f "$pydhcp_env" && -f "$pydhcp_daemon" ]]; then
         action="--update"
@@ -2536,6 +2538,11 @@ install_pydhcp() {
     else
         echo "UHM requires PyDHCP. Its installer will ask for DHCP settings."
     fi
+}
+
+# Runs the PyDHCP installer before UHM applies its own changes.
+install_pydhcp() {
+    local pydhcp_path="${script_dir}/pydhcp"
 
     if [[ ! -d "$pydhcp_path" ]]; then
         command -v git >/dev/null || abort "git is needed to obtain pydhcp sources -abort"
@@ -2642,6 +2649,8 @@ do_install() {
         esac
     fi
 
+    local action
+    check_pydhcp
     if "$lan_change_requested"; then
         apply_setup_lan "$lan_iface" "$lan_original_cidr" "$lan_cidr_answer" || exit 1
     else
@@ -2727,7 +2736,7 @@ EOF
         if (( unifi_rc != 0 )) \
             || { [ "$(dpkg-query -W -f='${db:Status-Status}' unifi 2>/dev/null)" != installed ] \
                 && [[ ! -f /var/lib/uosserver/server.conf ]]; }; then
-            abort "UniFi install incomplete; see unifisetup.log -abort"
+            abort "UniFi install incomplete; see ${unifisetup_tmp%/*}/unifisetup.log -abort"
         fi
 
         echo ""
@@ -2821,6 +2830,11 @@ do_update() {
         for file in index.html api.php aclview/index.php logview/index.php toolview/index.php fwview/index.php; do
             update_file "$repo_web/$file" "$web_root/$file" 644 root:root
         done
+        local rule="$repo_uhmweb/uhmweb.sudoers"
+        [[ -f "$rule" && ! -L "$rule" ]] &&
+            visudo -cf "$rule" &>/dev/null ||
+            update_error "uhmweb: sudo check failed; not installed"
+        update_target "$sudoers_dest" 440 root:root
     fi
     if [ ! -e "$fw_conf_dest" ]; then
         update_file "$repo_fw_conf" "$fw_conf_dest" 600 root:root
@@ -2855,6 +2869,7 @@ do_update() {
     update_wait_jobs
     update_apply
     if [ -d "$web_root" ]; then
+        deploy_web_sudo_rule
         update_apache_port /etc/apache2/ports.conf "$vhost_dest" 127.0.0.1 "$web_port"
         apache2ctl configtest || update_error "Apache configuration invalid"
     fi

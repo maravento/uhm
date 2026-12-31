@@ -147,6 +147,86 @@ html,body{height:100%;margin:0;background:var(--bg,#fff)}
 </div>
 
 <script>
+// Spanish when the main browser language is Spanish, English otherwise.
+// Keys are the English texts; a text without an entry is shown as written.
+var ES=/^es\b/i.test((navigator.languages&&navigator.languages[0])||navigator.language||'')?{
+  "Local ACL": "ACL locales",
+  "Check MAC": "Consultar MAC",
+  "Grace period": "Período de gracia",
+  "Consistency check": "Comprobar coherencia",
+  "Search by IP or hostname": "Buscar por IP o nombre de equipo",
+  "Connection status": "Estado de la conexión",
+  "Authorized": "Autorizados",
+  "Guest sessions": "Sesiones de invitados",
+  "Unauthorized": "No autorizados",
+  "MAC address": "Dirección MAC",
+  "IP address or hostname": "Dirección IP o nombre de equipo",
+  "Run": "Consultar",
+  "Select a report and press Run": "Elija un informe y pulse Consultar",
+  "No results": "Sin resultados",
+  "Running...": "Consultando...",
+  "enter a value to search": "escriba un valor para buscar",
+  "cannot reach the API": "no se puede conectar con la API",
+  "Files": "Archivos",
+  "Grace left": "Gracia restante",
+  "Warnings": "Advertencias",
+  "Name": "Nombre",
+  "Expires in": "Vence en",
+  "Endpoint": "Ruta",
+  "Entries": "Entradas",
+  "Hostname": "Nombre de equipo",
+  "Voucher": "Vale",
+  "Vouchers": "Vales",
+  "Status": "Estado",
+  "Expires": "Vence",
+  "On": "En línea",
+  "Code": "Código",
+  "Quota": "Cuota",
+  "Used": "Usos",
+  "Duration": "Duración",
+  "Remaining": "Restante",
+  "Note": "Nota",
+  "Authorized by": "Autorizado por",
+  "Category": "Categoría",
+  "Guest": "Invitado",
+  "Y": "S",
+  "Unavailable": "No disponible",
+  "Expired": "Vencido",
+  "EXPIRED": "VENCIDO",
+  "malformed": "mal formado",
+  "Grace": "Gracia",
+  "Blocked": "Bloqueadas",
+  "Active": "Activo",
+  "Controller": "Controlador",
+  "Site": "Sitio",
+  "Type": "Tipo",
+  "In blockdhcp AND mac -- should be in one, not both": "En blockdhcp Y mac -- debe estar en una, no en ambas",
+  "In blockdhcp AND uhm-grace -- contradictory state": "En blockdhcp Y uhm-grace -- estado contradictorio",
+  "In blockdhcp AND leases -- lease should have been cleared": "En blockdhcp Y leases -- la concesión debió borrarse",
+  "In uhm-grace without active lease -- normal with a short pool lease": "En uhm-grace sin concesión activa -- normal si la concesión es corta",
+  "In uhm-auth AND uhm-grace -- run uhmreload.sh to clear uhm-grace": "En uhm-auth Y uhm-grace -- ejecute uhmreload.sh para limpiar uhm-grace",
+  "MAC not found in any data source": "La MAC no está en ninguna fuente de datos"
+}:null;
+function tx(text,values){
+  var out=(ES&&ES[text])||String(text);
+  return values?out.replace(/\{(\w+)\}/g,function(mark,key){return key in values?values[key]:mark}):out;
+}
+if(ES){
+  document.documentElement.lang='es';
+  var uiNodes=document.createTreeWalker(document.documentElement,NodeFilter.SHOW_TEXT);
+  while(uiNodes.nextNode()){
+    var uiText=uiNodes.currentNode.data.trim();
+    if(ES[uiText])uiNodes.currentNode.data=uiNodes.currentNode.data.replace(uiText,ES[uiText]);
+  }
+  ['title','placeholder','aria-label','label'].forEach(function(name){
+    document.querySelectorAll('['+name+']').forEach(function(node){
+      if(ES[node.getAttribute(name)])node.setAttribute(name,ES[node.getAttribute(name)]);
+    });
+  });
+}
+</script>
+
+<script>
 (function(){
 var API='../api.php';
 
@@ -236,7 +316,7 @@ function needsQuery(){
 
 function syncInput(){
   input.disabled=!needsQuery();
-  input.placeholder=select.value==='report:search'?'IP address or hostname':'MAC address';
+  input.placeholder=tx(select.value==='report:search'?'IP address or hostname':'MAC address');
   if(input.disabled){
     input.value='';
   }else{
@@ -262,18 +342,18 @@ function formatMinutes(minutes){
 function renderCell(column,row){
   var value=row[column.key];
   if(column.type==='duration'){
-    if(typeof value!=='number'||!Number.isFinite(value)||value<0)return 'Unavailable';
+    if(typeof value!=='number'||!Number.isFinite(value)||value<0)return tx('Unavailable');
     return formatMinutes(Math.floor(value));
   }
   if(column.type==='remaining'){
-    if(typeof value!=='number'||!Number.isFinite(value)||value<=0)return 'Unavailable';
+    if(typeof value!=='number'||!Number.isFinite(value)||value<=0)return tx('Unavailable');
     var seconds=value-Date.now()/1000;
-    if(seconds<=0)return 'Expired';
+    if(seconds<=0)return tx('Expired');
     return formatMinutes(Math.ceil(seconds/60));
   }
   if(column.type==='mark'){
     var on=(value===1||value===true);
-    return '<span class="mk '+(on?'y':'n')+'">'+(on?'Y':'N')+'</span>';
+    return '<span class="mk '+(on?'y':'n')+'">'+tx(on?'Y':'N')+'</span>';
   }
   if(column.type==='tag'){
     var text=String(value===undefined||value===null?'':value);
@@ -282,8 +362,9 @@ function renderCell(column,row){
   }
   if(column.type==='list'){
     if(!value||!value.length)return '';
-    return value.map(esc).join('<br>');
+    return value.map(function(line){return esc(tx(line))}).join('<br>');
   }
+  if(column.key==='grace_left'||column.key==='expires')value=value&&tx(value);
   return esc(value===undefined||value===null?'':value);
 }
 
@@ -293,11 +374,11 @@ function renderTable(columns,rows){
   if(!rows||!rows.length){
     table.style.display='none';
     empty.style.display='block';
-    empty.textContent='No results';
+    empty.textContent=tx('No results');
     return;
   }
   document.getElementById('uhTH').innerHTML='<tr>'+columns.map(function(column){
-    return '<th>'+esc(column.label)+'</th>';
+    return '<th>'+esc(tx(column.label))+'</th>';
   }).join('')+'</tr>';
   document.getElementById('uhTB').innerHTML=rows.map(function(row){
     return '<tr>'+columns.map(function(column){
@@ -313,17 +394,17 @@ function renderSummary(data){
   var bar=document.getElementById('uhBar');
   if(data.summary){
     var s=data.summary;
-    bar.innerHTML='MACs <b>'+esc(s.total)+'</b> | Grace <b>'+esc(s.grace)+'</b> | Blocked <b>'+esc(s.block)+'</b> | '+
+    bar.innerHTML='MACs <b>'+esc(s.total)+'</b> | '+tx('Grace')+' <b>'+esc(s.grace)+'</b> | '+tx('Blocked')+' <b>'+esc(s.block)+'</b> | '+
       'ACL <b>'+esc(s.acl)+'</b> | Auth <b>'+esc(s.auth)+'</b> | Leases <b>'+esc(s.leases)+'</b> | '+
-      'Warnings <b>'+esc(s.warnings)+'</b>';
+      tx('Warnings')+' <b>'+esc(s.warnings)+'</b>';
     return;
   }
   if(data.total!==undefined){
-    bar.innerHTML='Total <b>'+esc(data.total)+'</b> | Expired <b>'+esc(data.expired)+'</b> | Active <b>'+esc(data.active)+'</b>';
+    bar.innerHTML='Total <b>'+esc(data.total)+'</b> | '+tx('Expired')+' <b>'+esc(data.expired)+'</b> | '+tx('Active')+' <b>'+esc(data.active)+'</b>';
     return;
   }
   if(data.controller){
-    bar.innerHTML='Controller <b>'+esc(data.controller)+'</b> | Site <b>'+esc(data.site)+'</b> | Type <b>'+esc(data.type)+'</b>';
+    bar.innerHTML=tx('Controller')+' <b>'+esc(data.controller)+'</b> | '+tx('Site')+' <b>'+esc(data.site)+'</b> | '+tx('Type')+' <b>'+esc(data.type)+'</b>';
     return;
   }
   bar.innerHTML='';
@@ -340,7 +421,7 @@ window.uhRun=function(){
   clearError();
   if(needsQuery()){
     var query=input.value.trim();
-    if(!query){showError('enter a value to search');return}
+    if(!query){showError(tx('enter a value to search'));return}
     url+='&q='+encodeURIComponent(query);
   }
 
@@ -348,7 +429,7 @@ window.uhRun=function(){
   document.getElementById('uhTable').style.display='none';
   var empty=document.getElementById('uhEM');
   empty.style.display='block';
-  empty.textContent='Running...';
+  empty.textContent=tx('Running...');
   document.getElementById('uhBar').innerHTML='';
 
   if(ctrl)ctrl.abort();
@@ -357,7 +438,7 @@ window.uhRun=function(){
   fetch(url,{signal:ctrl.signal}).then(function(r){return r.json()}).then(function(d){
     button.disabled=false;
     if(d.error){
-      empty.textContent='No results';
+      empty.textContent=tx('No results');
       showError(d.error);
       return;
     }
@@ -366,8 +447,8 @@ window.uhRun=function(){
   }).catch(function(e){
     if(e&&e.name==='AbortError')return;
     button.disabled=false;
-    empty.textContent='No results';
-    showError('cannot reach the API');
+    empty.textContent=tx('No results');
+    showError(tx('cannot reach the API'));
   });
 };
 

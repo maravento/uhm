@@ -133,6 +133,59 @@ html,body{height:100%;margin:0;background:var(--bg,#fff)}
 </div>
 
 <script>
+// Spanish when the main browser language is Spanish, English otherwise.
+// Keys are the English texts; a text without an entry is shown as written.
+var ES=/^es\b/i.test((navigator.languages&&navigator.languages[0])||navigator.language||'')?{
+  "Reload": "Recargar",
+  "Reload switches": "Recargar los interruptores",
+  "on": "activos",
+  "switches": "interruptores",
+  "Changes are saved at once and applied by uhmiptables.sh on the next reload.": "Los cambios se guardan de inmediato y uhmiptables.sh los aplica en la próxima recarga.",
+  "ALLOW": "PERMITE",
+  "DROP": "NIEGA",
+  "LIMIT": "LIMITA",
+  "MODE": "MODO",
+  "ON": "SÍ",
+  "OFF": "NO",
+  "cannot reach the API": "no se puede conectar con la API",
+  "{key} set to {value} -- applies on the next reload": "{key} quedó en {value} -- se aplica en la próxima recarga",
+  "on: 3128/3129 intercept | off: direct 80/443": "on: intercepta 3128/3129 | off: 80/443 directo",
+  "LAN to server and internet": "LAN hacia el servidor e internet",
+  "ports in blockports.txt": "puertos de blockports.txt",
+  "reserved and private ranges, except the LAN": "rangos reservados y privados, excepto la LAN",
+  "new TCP connections": "conexiones TCP nuevas",
+  "file sharing 445 to server": "archivos compartidos 445 hacia el servidor",
+  "printers and scanners (incl. Epson ENPC)": "impresoras y escáneres (incluye Epson ENPC)",
+  "STUN/TURN for Teams, Meet, Zoom, WebRTC": "STUN/TURN para Teams, Meet, Zoom, WebRTC",
+  "IMAP, POP3, SMTP submission": "IMAP, POP3 y envío SMTP",
+  "time sync to internet": "sincronización de hora con internet",
+  "Windows activation": "activación de Windows",
+  "Windows Update sharing to the LAN": "compartir Windows Update a la LAN",
+  "GRE tunnels and CoAP": "túneles GRE y CoAP",
+  "NetBIOS, WS-Discovery, Windows hotspot": "NetBIOS, WS-Discovery y zona Wi-Fi de Windows",
+  "mDNS, multicast, Spotify, Dropbox, Cisco": "mDNS, multidifusión, Spotify, Dropbox, Cisco",
+  "remaining LAN traffic (off opens the firewall)": "tráfico restante de la LAN (off abre el firewall)"
+}:null;
+function tx(text,values){
+  var out=(ES&&ES[text])||String(text);
+  return values?out.replace(/\{(\w+)\}/g,function(mark,key){return key in values?values[key]:mark}):out;
+}
+if(ES){
+  document.documentElement.lang='es';
+  var uiNodes=document.createTreeWalker(document.documentElement,NodeFilter.SHOW_TEXT);
+  while(uiNodes.nextNode()){
+    var uiText=uiNodes.currentNode.data.trim();
+    if(ES[uiText])uiNodes.currentNode.data=uiNodes.currentNode.data.replace(uiText,ES[uiText]);
+  }
+  ['title','placeholder','aria-label','label'].forEach(function(name){
+    document.querySelectorAll('['+name+']').forEach(function(node){
+      if(ES[node.getAttribute(name)])node.setAttribute(name,ES[node.getAttribute(name)]);
+    });
+  });
+}
+</script>
+
+<script>
 (function(){
 var API='../api.php';
 var BADGE={ALLOW:'✓',DROP:'✕',LIMIT:'◐',MODE:'⇄'};
@@ -171,10 +224,10 @@ function row(t){
   if(m){
     var tag=document.createElement('b');tag.textContent=m[1]+':';
     name.appendChild(tag);
-    name.appendChild(document.createTextNode(' '+m[3]));
+    name.appendChild(document.createTextNode(' '+tx(m[3])));
     var badge=document.createElement('span');
     badge.className='uh-act '+m[2].toLowerCase();
-    badge.textContent=(BADGE[m[2]]||'')+' '+m[2];
+    badge.textContent=(BADGE[m[2]]||'')+' '+tx(m[2]);
     act.appendChild(badge);
   }else{
     name.textContent=t.label||t.key;
@@ -182,11 +235,11 @@ function row(t){
   lbl.appendChild(name);
   var sw=document.createElement('label');sw.className='uh-sw'+(m?' '+m[2].toLowerCase():'');
   var box=document.createElement('input');box.type='checkbox';box.checked=t.value==='on';
-  box.setAttribute('aria-label',t.label||t.key);
+  box.setAttribute('aria-label',m?m[1]+': '+tx(m[2])+' '+tx(m[3]):t.label||t.key);
   var knob=document.createElement('span');
   sw.appendChild(box);sw.appendChild(knob);
   var state=document.createElement('span');
-  function showState(){state.textContent=box.checked?'ON':'OFF';state.className='uh-state'+(box.checked?' on':'')}
+  function showState(){state.textContent=tx(box.checked?'ON':'OFF');state.className='uh-state'+(box.checked?' on':'')}
   showState();
   box.addEventListener('change',function(){showState();save(t.key,box,showState)});
   var ctl=document.createElement('div');ctl.className='ctl';
@@ -203,7 +256,7 @@ function load(){
     (d.toggles||[]).forEach(function(t){list.appendChild(row(t))});
     document.getElementById('uhPath').textContent=d.path||'--';
     countOn();
-  }).catch(function(){showMessage('cannot reach the API','err')});
+  }).catch(function(){showMessage(tx('cannot reach the API'),'err')});
 }
 
 function save(key,box,done){
@@ -216,11 +269,11 @@ function save(key,box,done){
   }).then(function(r){return r.json()}).then(function(d){
     box.disabled=false;
     if(d.error){box.checked=!box.checked;done();showMessage(d.error,'err');countOn();return}
-    showMessage(d.key+' set to '+d.value+' -- applies on the next reload','ok');
+    showMessage(tx('{key} set to {value} -- applies on the next reload',d),'ok');
     countOn();
   }).catch(function(){
     box.disabled=false;box.checked=!box.checked;done();countOn();
-    showMessage('cannot reach the API','err');
+    showMessage(tx('cannot reach the API'),'err');
   });
 }
 

@@ -148,6 +148,8 @@ last_reload_epoch=0
 
 token_state_file="/run/uhmd_session"
 boot_mark="/run/uhmd_boot_reload"
+# MD5 of uhm-auth.txt as the last complete reload applied it
+auth_mark="/run/uhm_auth_applied"
 
 # ------------------------------------------------------------------------------
 # FUNCTIONS
@@ -1650,8 +1652,16 @@ revoke_unauthorized() {
 
 # STEP 2: ACL SNAPSHOT
 # Baseline used later to decide whether a reload is needed
+# The uhm-auth.txt baseline is kept between cycles, so an edit made between
+# two cycles is detected. It is renewed on reload, or when a complete reload
+# started outside this daemon already applied the current list.
 snapshot_acls() {
-    acl_snapshot_hotspot=$(md5sum "$UHM_MACAUTH" 2>/dev/null | awk '{print $1}')
+    local cur_auth
+    cur_auth=$(md5sum "$UHM_MACAUTH" 2>/dev/null | awk '{print $1}')
+    if [[ "$UNIFI_HOTSPOT_ENABLED" == false || -z "$acl_snapshot_hotspot" \
+          || "$cur_auth" == "$(cat "$auth_mark" 2>/dev/null)" ]]; then
+        acl_snapshot_hotspot="$cur_auth"
+    fi
     if [[ -z "$acl_snapshot_block" ]]; then
         acl_snapshot_block=$(md5sum "$ACL_BLOCK_FILE" 2>/dev/null | awk '{print $1}')
     fi
@@ -1710,6 +1720,7 @@ check_and_reload_if_changed() {
         log "INFO: no reload in ${RELOAD_SAFETY_INTERVAL_SECONDS}s, forcing safety-net reload"
     fi
 
+    acl_snapshot_hotspot="$cur_hotspot"
     acl_snapshot_block="$cur_block"
     mac_reload_pending=0
     reload_busy_pending=0

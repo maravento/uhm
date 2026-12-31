@@ -845,8 +845,6 @@ iptables -A FORWARD -p tcp --tcp-flags SYN,ACK SYN,ACK -m conntrack --ctstate NE
 # https://help.ui.com/hc/en-us/articles/218506997-Required-Ports-Reference
 
 # UNIFI WAN
-# STUN responses from Ubiquiti (3478) and Google (19302) - needed for APs behind NAT
-iptables -A INPUT -i "$WAN_IFACE" -p udp -m multiport --sports 3478,19302 -j ACCEPT
 # Device discovery from management LAN via WAN interface
 iptables -A INPUT -i "$WAN_IFACE" -p udp --dport 10001 -j ACCEPT
 

@@ -223,6 +223,67 @@ html,body{height:100%;margin:0;background:var(--bg,#fff)}
 </div>
 
 <script>
+// Spanish when the main browser language is Spanish, English otherwise.
+// Keys are the English texts; a text without an entry is shown as written.
+var ES=/^es\b/i.test((navigator.languages&&navigator.languages[0])||navigator.language||'')?{
+  "Filter by MAC, IP, message...": "Filtrar por MAC, IP, mensaje...",
+  "Type a term first, then search the log and all its rotations": "Escriba un término para buscar en el registro y todas sus rotaciones",
+  "Full log": "Todo el registro",
+  "All levels": "Todos los niveles",
+  "Last 200": "Últimas 200",
+  "Last 500": "Últimas 500",
+  "Last 1000": "Últimas 1000",
+  "Last 2000": "Últimas 2000",
+  "Reload": "Recargar",
+  "Reload log": "Recargar el registro",
+  "Click to pause/resume": "Clic para pausar o reanudar",
+  "LIVE": "EN VIVO",
+  "PAUSED": "EN PAUSA",
+  "Full-log search:": "Búsqueda en todo el registro:",
+  "results": "resultados",
+  "✕ Back to live": "✕ Volver a en vivo",
+  "Showing": "Mostrando",
+  "of": "de",
+  "(max 1000)": "(máx. 1000)",
+  "Timestamp": "Fecha y hora",
+  "Level": "Nivel",
+  "Message": "Mensaje",
+  "No log entries match": "Ninguna entrada coincide",
+  "new rows -- click to view": "filas nuevas -- clic para verlas",
+  "Vouchers": "Vales",
+  "Authorized": "Autorizados",
+  "Grace": "Gracia",
+  "New Auth": "Nuevos",
+  "Revoked": "Revocados",
+  "Loading...": "Cargando...",
+  "Could not load the log.": "No se pudo cargar el registro.",
+  "Searching...": "Buscando...",
+  "Searching entire log...": "Buscando en todo el registro...",
+  "Could not search the log.": "No se pudo buscar en el registro.",
+  "Back to live mode": "Volver al modo en vivo",
+  "Live mode": "Modo en vivo",
+  "stopped": "detenido"
+}:null;
+function tx(text,values){
+  var out=(ES&&ES[text])||String(text);
+  return values?out.replace(/\{(\w+)\}/g,function(mark,key){return key in values?values[key]:mark}):out;
+}
+if(ES){
+  document.documentElement.lang='es';
+  var uiNodes=document.createTreeWalker(document.documentElement,NodeFilter.SHOW_TEXT);
+  while(uiNodes.nextNode()){
+    var uiText=uiNodes.currentNode.data.trim();
+    if(ES[uiText])uiNodes.currentNode.data=uiNodes.currentNode.data.replace(uiText,ES[uiText]);
+  }
+  ['title','placeholder','aria-label','label'].forEach(function(name){
+    document.querySelectorAll('['+name+']').forEach(function(node){
+      if(ES[node.getAttribute(name)])node.setAttribute(name,ES[node.getAttribute(name)]);
+    });
+  });
+}
+</script>
+
+<script>
 (function(){
 var API='../api.php';
 var ALL=[],CUR=[],fOff=0,fId='',live=true,pTmr=null,grep=false,loading=false,nrc=0;
@@ -276,13 +337,13 @@ function ucs(){
   var bar=document.getElementById('uhCB');
   for(var i=0;i<ALL.length;i++){
     var m=ALL[i].msg.match(/vouchers=(\d+)\|auth=(\d+)\|grace=(\d+)\|newauth=(\d+)\|revoked=(\d+)/);
-    if(m){bar.innerHTML='<span class="uh-cp uh-cp-i">Vouchers '+m[1]+'</span><span class="uh-cp uh-cp-ok">Authorized '+m[2]+'</span><span class="uh-cp uh-cp-w">Grace '+m[3]+'</span><span class="uh-cp uh-cp-ok">New Auth '+m[4]+'</span><span class="uh-cp '+(parseInt(m[5])>0?'uh-cp-w':'uh-cp-d')+'">Revoked '+m[5]+'</span>';return}
+    if(m){bar.innerHTML='<span class="uh-cp uh-cp-i">'+tx('Vouchers')+' '+m[1]+'</span><span class="uh-cp uh-cp-ok">'+tx('Authorized')+' '+m[2]+'</span><span class="uh-cp uh-cp-w">'+tx('Grace')+' '+m[3]+'</span><span class="uh-cp uh-cp-ok">'+tx('New Auth')+' '+m[4]+'</span><span class="uh-cp '+(parseInt(m[5])>0?'uh-cp-w':'uh-cp-d')+'">'+tx('Revoked')+' '+m[5]+'</span>';return}
   }
 }
 
 window.uhRL=function(){
   if(loading)return;uhCG(true);loading=true;document.getElementById('uhER').innerHTML='';cP();ALL=[];CUR=[];fOff=0;nrc=0;
-  document.getElementById('uhTB').innerHTML='<tr><td colspan="3" style="text-align:center;padding:40px;color:#90a4ae">Loading...</td></tr>';
+  document.getElementById('uhTB').innerHTML='<tr><td colspan="3" style="text-align:center;padding:40px;color:#90a4ae">'+tx('Loading...')+'</td></tr>';
   var ln=document.getElementById('uhLn').value;
   function showLoadError(message){
     loading=false;
@@ -293,11 +354,11 @@ window.uhRL=function(){
   fj(API+'?g=log&a=tail&pos=0&lines='+ln).then(function(d){
     if(d.error){showLoadError(d.error);return}
     ALL=bi(d.rows||[]).reverse();fOff=d.pos||0;fId=d.id||'';uhAF();ucs();loading=false;
-    document.getElementById('uhLL').textContent=live?'LIVE':'PAUSED';
+    document.getElementById('uhLL').textContent=tx(live?'LIVE':'PAUSED');
     if(live)sP();
   }).catch(function(e){
     if(e&&e.name==='AbortError'){loading=false;return}
-    showLoadError('Could not load the log.');
+    showLoadError(tx('Could not load the log.'));
   });
 };
 
@@ -315,7 +376,7 @@ function poll(){
     if(d.error)return;
     fId=d.id||'';
     var indicator=document.getElementById('uhLL'),recovering=indicator.textContent==='ERROR';
-    indicator.textContent='LIVE';
+    indicator.textContent=tx('LIVE');
     if(recovering&&!d.rotated)uhAF(0);
     if(d.rotated&&!d.pos&&!recovering){fOff=0;return}
     if(d.rotated){ALL=[];nrc=0;fOff=d.pos;uhAF(0);ucs()}
@@ -332,8 +393,8 @@ function cP(){if(pTmr){clearInterval(pTmr);pTmr=null}pGen++;if(pCtrl)pCtrl.abort
 
 window.uhTL=function(){
   live=!live;var el=document.getElementById('uhLB'),dt=document.getElementById('uhDt'),ll=document.getElementById('uhLL');
-  if(live){el.className='uh-live';dt.className='dot pulse';ll.textContent='LIVE';if(!grep)sP()}
-  else{el.className='uh-live paused';dt.className='dot';ll.textContent='PAUSED';cP()}
+  if(live){el.className='uh-live';dt.className='dot pulse';ll.textContent=tx('LIVE');if(!grep)sP()}
+  else{el.className='uh-live paused';dt.className='dot';ll.textContent=tx('PAUSED');cP()}
 };
 window.uhCI=function(){PI=parseInt(document.getElementById('uhIv').value);if(live&&!grep)sP()};
 
@@ -341,20 +402,20 @@ window.uhTG=function(){if(grep)uhCG(false);else uhGS()};
 window.uhGS=function(){
   var q=document.getElementById('uhQ').value.trim();if(!q){uhRL();return}
   if(loading)return;loading=true;cP();ALL=[];CUR=[];nrc=0;grep=true;document.getElementById('uhER').innerHTML='';
-  var btn=document.getElementById('uhBG');btn.disabled=true;btn.innerHTML='<span class="uh-sp"></span> Searching...';
-  document.getElementById('uhTB').innerHTML='<tr><td colspan="3" style="text-align:center;padding:40px;color:#90a4ae">Searching entire log...</td></tr>';
+  var btn=document.getElementById('uhBG');btn.disabled=true;btn.innerHTML='<span class="uh-sp"></span> '+tx('Searching...');
+  document.getElementById('uhTB').innerHTML='<tr><td colspan="3" style="text-align:center;padding:40px;color:#90a4ae">'+tx('Searching entire log...')+'</td></tr>';
   fj(API+'?g=log&a=grep&q='+encodeURIComponent(q)).then(function(d){
     if(d.error){searchError(d.error);return}ALL=bi(d.rows||[]).reverse();fOff=d.offset||0;
     document.getElementById('uhGT').textContent=q;document.getElementById('uhGC').textContent=ALL.length;
     document.getElementById('uhGB').style.display='flex';uhAF();ucs();loading=false;sgB();
-  }).catch(function(e){if(e&&e.name==='AbortError')return;searchError('Could not search the log.')});
+  }).catch(function(e){if(e&&e.name==='AbortError')return;searchError(tx('Could not search the log.'))});
 };
 function searchError(message){
   loading=false;uhCG(false);
   document.getElementById('uhER').innerHTML='<span class="uh-cp uh-cp-w">'+esc(message)+'</span>';
 }
-function sgB(){var b=document.getElementById('uhBG');b.classList.add('grep-on');b.disabled=false;b.title='Back to live mode';b.innerHTML='&#10005; Live mode'}
-function rgB(){var b=document.getElementById('uhBG');b.classList.remove('grep-on');b.innerHTML='Full log';b.title='Type a term first, then search the log and all its rotations';uhBS()}
+function sgB(){var b=document.getElementById('uhBG');b.classList.add('grep-on');b.disabled=false;b.title=tx('Back to live mode');b.innerHTML='&#10005; '+tx('Live mode')}
+function rgB(){var b=document.getElementById('uhBG');b.classList.remove('grep-on');b.innerHTML=tx('Full log');b.title=tx('Type a term first, then search the log and all its rotations');uhBS()}
 
 // The button only works with a search term, so it stays disabled while the
 // box is empty instead of looking active and doing nothing.
@@ -367,7 +428,7 @@ function pS(){
     var dt=document.getElementById('uhSD'),lb=document.getElementById('uhSL');
     if(d.log)document.getElementById('uhLP').textContent=d.log;
     if(d.active){dt.className='sd on';lb.innerHTML='PID '+d.pid+(d.uptime?' . '+d.uptime:'')+(d.mem?' . '+d.mem:'')}
-    else{dt.className='sd off';lb.textContent='stopped'}
+    else{dt.className='sd off';lb.textContent=tx('stopped')}
   }).catch(function(){});
 }
 

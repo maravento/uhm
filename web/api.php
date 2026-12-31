@@ -49,13 +49,54 @@ function get_param(string $name, string $default = ''): string {
     return is_string($value) ? $value : $default;
 }
 
+// Error text in Spanish when the main browser language is Spanish. A message
+// without an entry is returned as written.
+function error_text(string $message): string {
+    if (!preg_match('/^\s*es\b/i', $_SERVER['HTTP_ACCEPT_LANGUAGE'] ?? '')) {
+        return $message;
+    }
+    $fixed = [
+        'unknown action' => 'acción desconocida',
+        'empty search term' => 'el término de búsqueda está vacío',
+        'invalid search term' => 'término de búsqueda no válido',
+        'log file not found' => 'no se encontró el archivo de registro',
+        'write requires POST' => 'la escritura requiere POST',
+        'write header required' => 'falta la cabecera de escritura',
+        'content too large' => 'el contenido es demasiado grande',
+        'reload the page before saving' => 'recargue la página antes de guardar',
+        'invalid switch' => 'interruptor no válido',
+        'unknown switch' => 'interruptor desconocido',
+        'unknown ACL file' => 'archivo ACL desconocido',
+        'malformed line' => 'línea mal formada',
+        'invalid IP' => 'IP no válida',
+        'invalid epoch' => 'fecha epoch no válida',
+        'ACL file busy' => 'el archivo ACL está ocupado',
+        'toggles.conf busy' => 'toggles.conf está ocupado',
+        'cannot create temp file' => 'no se puede crear el archivo temporal',
+        'cannot recover expired authorizations' => 'no se pueden recuperar las autorizaciones vencidas',
+        'move away the uhm-auth.txt directory' => 'mueva a otro lugar la carpeta uhm-auth.txt',
+        'uhmtool.sh returned no data' => 'uhmtool.sh no devolvió datos',
+        'toggles.conf: unsafe owner or permissions' => 'toggles.conf: propietario o permisos inseguros',
+        'This script must be run as root' => 'Este script debe ejecutarse como root',
+        'not saved: the list changed; reload it and repeat your edit' => 'no se guardó: la lista cambió; recárguela y repita la edición',
+    ];
+    return $fixed[$message] ?? preg_replace(
+        ['/^cannot read /', '/^cannot save /', '/^cannot write /', '/^cannot load /', '/^cannot run /', '/^cannot fix (.+) perms$/', '/^missing dependency /', '/^invalid keys: /', '/^(\S+) not found$/'],
+        ['no se puede leer ', 'no se puede guardar ', 'no se puede escribir ', 'no se puede cargar ', 'no se puede ejecutar ', 'no se pueden corregir los permisos de $1', 'falta la dependencia ', 'claves no válidas: ', 'no se encontró $1'],
+        $message
+    );
+}
+
 function fail(string $message, int $code = 400): void {
     http_response_code($code);
-    echo json_encode(['error' => $message]);
+    echo json_encode(['error' => error_text($message)]);
     exit;
 }
 
 function send(array $data): void {
+    if (is_string($data['error'] ?? null)) {
+        $data['error'] = error_text($data['error']);
+    }
     echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 }
@@ -299,8 +340,12 @@ fclose($pipes[1]);
 proc_close($process);
 
 $stdout = trim((string) $stdout);
-if ($stdout === '' || json_decode($stdout) === null) {
+$answer = json_decode($stdout, true);
+if ($stdout === '' || $answer === null) {
     fail('uhmtool.sh returned no data', 500);
+}
+if (is_array($answer) && isset($answer['error'])) {
+    send($answer);
 }
 
 echo $stdout;

@@ -123,6 +123,45 @@ html,body{height:100%;margin:0;background:var(--bg,#fff)}
 </div>
 
 <script>
+// Spanish when the main browser language is Spanish, English otherwise.
+// Keys are the English texts; a text without an entry is shown as written.
+var ES=/^es\b/i.test((navigator.languages&&navigator.languages[0])||navigator.language||'')?{
+  "Reload": "Recargar",
+  "Discard changes and reload": "Descartar los cambios y recargar",
+  "Save": "Guardar",
+  "Validate and save": "Validar y guardar",
+  "lines": "líneas",
+  "unsaved changes": "cambios sin guardar",
+  "a;MAC;IP;HOST;EPOCH;   -- \"#\" in front deactivates the entry": "a;MAC;IP;HOST;EPOCH;   -- con \"#\" delante la entrada queda desactivada",
+  "a;MAC;IP;HOST;EPOCH;   -- no \"#\" variant": "a;MAC;IP;HOST;EPOCH;   -- no admite \"#\"",
+  "MAC   -- one bare MAC per line": "MAC   -- una MAC sola por línea",
+  "a;MAC;IP;HOST;   -- no \"#\" variant": "a;MAC;IP;HOST;   -- no admite \"#\"",
+  "a;MAC;IP;HOST;   -- \"#\" in front deactivates the entry": "a;MAC;IP;HOST;   -- con \"#\" delante la entrada queda desactivada",
+  "cannot reach the API": "no se puede conectar con la API",
+  "{error} on line {line}: {content}": "{error} en la línea {line}: {content}",
+  "Saved {name}.txt -- {lines} lines": "{name}.txt guardado -- {lines} líneas",
+  "Discard unsaved changes?": "¿Descartar los cambios sin guardar?"
+}:null;
+function tx(text,values){
+  var out=(ES&&ES[text])||String(text);
+  return values?out.replace(/\{(\w+)\}/g,function(mark,key){return key in values?values[key]:mark}):out;
+}
+if(ES){
+  document.documentElement.lang='es';
+  var uiNodes=document.createTreeWalker(document.documentElement,NodeFilter.SHOW_TEXT);
+  while(uiNodes.nextNode()){
+    var uiText=uiNodes.currentNode.data.trim();
+    if(ES[uiText])uiNodes.currentNode.data=uiNodes.currentNode.data.replace(uiText,ES[uiText]);
+  }
+  ['title','placeholder','aria-label','label'].forEach(function(name){
+    document.querySelectorAll('['+name+']').forEach(function(node){
+      if(ES[node.getAttribute(name)])node.setAttribute(name,ES[node.getAttribute(name)]);
+    });
+  });
+}
+</script>
+
+<script>
 (function(){
 var API='../api.php';
 var current='',currentHash='',dirty=false,loadVersion=0;
@@ -162,11 +201,12 @@ function lineCount(){
   return text.replace(/\n$/,'').split('\n').length;
 }
 
-var lastLineCount=-1;
+var lastLineCount=-1,lastBadLine=0;
 function renderGutter(badLine){
   var total=lineCount();
-  if(total!==lastLineCount||badLine>0){
+  if(total!==lastLineCount||badLine!==lastBadLine){
     lastLineCount=total;
+    lastBadLine=badLine;
     var html='';
     for(var i=1;i<=total;i++){
       html+='<span'+(i===badLine?' class="bad"':'')+'>'+i+'</span>';
@@ -179,7 +219,7 @@ function renderGutter(badLine){
 
 function setDirty(on){
   dirty=on;
-  document.getElementById('uhDirty').textContent=on?'unsaved changes':'';
+  document.getElementById('uhDirty').textContent=on?tx('unsaved changes'):'';
 }
 
 ta.addEventListener('input',function(){setDirty(true);renderGutter(0)});
@@ -198,8 +238,7 @@ ta.addEventListener('keydown',function(e){
 });
 
 function hintFor(name){
-  if(HINTS[name])return HINTS[name];
-  return HINTS['mac'];
+  return tx(HINTS[name]||HINTS['mac']);
 }
 
 function loadList(){
@@ -210,7 +249,7 @@ function loadList(){
       return '<option value="'+name+'">'+name+'.txt</option>';
     }).join('');
     if((d.files||[]).length)loadFile(d.files[0]);
-  }).catch(function(){showMessage('cannot reach the API','err')});
+  }).catch(function(){showMessage(tx('cannot reach the API'),'err')});
 }
 
 function loadFile(name){
@@ -227,7 +266,7 @@ function loadFile(name){
     setDirty(false);
     renderGutter(0);
   }).catch(function(){
-    if(version===loadVersion)showMessage('cannot reach the API','err');
+    if(version===loadVersion)showMessage(tx('cannot reach the API'),'err');
   });
 }
 
@@ -245,7 +284,7 @@ function saveFile(){
   }).then(function(r){return r.json()}).then(function(d){
     button.disabled=false;
     if(d.error){
-      showMessage(d.line?(d.error+' on line '+d.line+': '+d.content):d.error,'err');
+      showMessage(d.line?tx('{error} on line {line}: {content}',d):d.error,'err');
       renderGutter(d.line||0);
       if(d.line){
         var lineHeight=parseFloat(getComputedStyle(ta).lineHeight)||18.75;
@@ -253,22 +292,22 @@ function saveFile(){
       }
       return;
     }
-    showMessage('Saved '+d.name+'.txt -- '+d.lines+' lines','ok');
+    showMessage(tx('Saved {name}.txt -- {lines} lines',d),'ok');
     if(current===savedName)currentHash=d.hash;
     if(current===savedName&&ta.value===savedContent)setDirty(false);
     renderGutter(0);
-  }).catch(function(){button.disabled=false;showMessage('cannot reach the API','err')});
+  }).catch(function(){button.disabled=false;showMessage(tx('cannot reach the API'),'err')});
 }
 
 document.getElementById('uhFile').addEventListener('change',function(){
-  if(dirty&&!confirm('Discard unsaved changes?')){
+  if(dirty&&!confirm(tx('Discard unsaved changes?'))){
     this.value=current;
     return;
   }
   loadFile(this.value);
 });
 document.getElementById('uhReload').addEventListener('click',function(){
-  if(dirty&&!confirm('Discard unsaved changes?'))return;
+  if(dirty&&!confirm(tx('Discard unsaved changes?')))return;
   loadFile(current);
 });
 document.getElementById('uhSave').addEventListener('click',saveFile);

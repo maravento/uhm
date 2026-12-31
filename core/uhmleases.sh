@@ -1469,6 +1469,10 @@ is_pydhcp
 check_duplicate
 check_mac_ip_ranges
 
+# Fingerprint of the list applied here; uhmreload.sh publishes it once the
+# firewall has loaded too
+md5sum < "$UHM_MACAUTH" 2>/dev/null | awk '{print $1}' > /run/uhm_auth_applied.next || true
+
 # Final summary
 count_active() { local active_count=0; active_count=$(grep -c '^a;' "$1" 2>/dev/null) || active_count=0; echo "$active_count"; }
 log "INFO: blockdhcp=$(count_active "$ACL_BLOCK_FILE")|limited=$(count_active "$ACL_MAC_LIMITED")|unlimited=$(count_active "$ACL_MAC_UNLIMITED")|hotspot=$(count_active "$UHM_MACAUTH")|grace=$(count_active "$UHM_GRACE")"

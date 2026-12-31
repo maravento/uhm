@@ -270,9 +270,16 @@ if ! systemctl is-active --quiet uhmd; then
     exit 1
 fi
 
+# MD5 of uhm-auth.txt as the last complete reload applied it, read by uhmd.sh
+# It is absent while a reload is incomplete
+auth_mark="/run/uhm_auth_applied"
+rm -f -- "$auth_mark" "$auth_mark.next"
+
 run_step "$UHM_LEASES" "uhmleases.sh" "$UHM_LEASES_TIMEOUT_SECONDS" 750
 
 run_step "$UHM_IPTABLES" "uhmiptables.sh" "$UHM_IPTABLES_TIMEOUT_SECONDS" 750
+
+mv -fT -- "$auth_mark.next" "$auth_mark" 2>/dev/null || true
 
 # ------------------------------------------------------------------------------
 # END
