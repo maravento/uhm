@@ -272,17 +272,17 @@ pydhcp_env="/etc/pydhcp/pydhcp.env"
 uhm_env="/etc/uhm/uhm.env"
 env_specs=("$pydhcp_env root:pydhcpd 640" "$uhm_env root:root 600")
 for env_spec in "${env_specs[@]}"; do
-    read -r env_path env_owner_want env_perms_want <<< "$env_spec"
+    read -r env_path env_owner env_perms <<< "$env_spec"
     if [ ! -f "$env_path" ]; then
         log "ERROR: $(basename "$env_path") not found -abort"
         exit 1
     fi
-    env_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
-    env_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
-    if [[ "$env_owner" != "$env_owner_want" ]] \
-       || [[ "$env_perms" != "$env_perms_want" ]]; then
-        if chown "$env_owner_want" "$env_path" 2>/dev/null \
-           && chmod "$env_perms_want" "$env_path" 2>/dev/null; then
+    real_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
+    real_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
+    if [[ "$real_owner" != "$env_owner" ]] \
+       || [[ "$real_perms" != "$env_perms" ]]; then
+        if chown "$env_owner" "$env_path" 2>/dev/null \
+           && chmod "$env_perms" "$env_path" 2>/dev/null; then
             log "INFO: $(basename "$env_path") perms fixed -fixed"
         else
             log "ERROR: cannot fix $(basename "$env_path") perms -abort"
@@ -290,8 +290,8 @@ for env_spec in "${env_specs[@]}"; do
         fi
     fi
 done
-unset env_specs env_spec env_path env_owner_want env_perms_want
-unset env_owner env_perms
+unset env_specs env_spec env_path env_owner env_perms
+unset real_owner real_perms
 
 # LOAD_CONF
 # Read known key=value pairs from a config file, without sourcing it
@@ -407,9 +407,9 @@ netmask_int="${BASH_REMATCH[1]}"
 # SERVICE PORTS
 # Change these values if the services listen on other ports
 squid_port=3128
-squid_intercept_port=3129
-proxymon_warn_port=18771
-smbstack_web_port=3092
+squid_interceptport=3129
+proxymon_warnport=18771
+smbstack_webport=3092
 
 # FIREWALL SWITCHES
 # On/off switches edited from FWView; a missing switch keeps its default
@@ -869,12 +869,12 @@ iptables -A INPUT -i "$WAN_IFACE" -p udp --dport 10001 -j ACCEPT
 # Unifi Portal Access
 # Optional https: 8843
 if [[ "$UNIFI_HOTSPOT_ENABLED" == true ]]; then
-    cpd_tcp_ports="8880,8881,8882"
+    portal_tcpports="8880,8881,8882"
 
     # CAPTIVE PORTAL
     # The portal ports answer only to uhm's own lists, macgrace and machotspot
-    iptables -A INPUT -i "$INTERFACESv4" -p tcp -m multiport --dports "$cpd_tcp_ports" -m set --match-set macunlimited src -j DROP
-    iptables -A INPUT -i "$INTERFACESv4" -p tcp -m multiport --dports "$cpd_tcp_ports" -m set --match-set maclimited src -j DROP
+    iptables -A INPUT -i "$INTERFACESv4" -p tcp -m multiport --dports "$portal_tcpports" -m set --match-set macunlimited src -j DROP
+    iptables -A INPUT -i "$INTERFACESv4" -p tcp -m multiport --dports "$portal_tcpports" -m set --match-set maclimited src -j DROP
 
     # MACGRACE
     # Restrict grace-period devices to portal access
@@ -885,8 +885,8 @@ if [[ "$UNIFI_HOTSPOT_ENABLED" == true ]]; then
     iptables -A INPUT -i "$INTERFACESv4" -m set --match-set macgrace src -p tcp --dport 8880 -j ACCEPT
     # cdp
     # Let a client still in grace reach the captive portal ports
-    iptables -t mangle -A PREROUTING -i "$INTERFACESv4" -m set --match-set macgrace src -p tcp -m multiport --dports "$cpd_tcp_ports" -j ACCEPT
-    iptables -A INPUT -i "$INTERFACESv4" -m set --match-set macgrace src -p tcp -m multiport --dports "$cpd_tcp_ports" -j ACCEPT
+    iptables -t mangle -A PREROUTING -i "$INTERFACESv4" -m set --match-set macgrace src -p tcp -m multiport --dports "$portal_tcpports" -j ACCEPT
+    iptables -A INPUT -i "$INTERFACESv4" -m set --match-set macgrace src -p tcp -m multiport --dports "$portal_tcpports" -j ACCEPT
 fi
 
 # ------------------------------------------------------------------------------
@@ -1086,10 +1086,10 @@ done
 
 # PROXYMON: WARNING PAGE HTTP FOR BANDATA
 # https://github.com/maravento/proxymon
-iptables -A INPUT -i "$INTERFACESv4" -p tcp --dport "$proxymon_warn_port" -m set --match-set macports src -j ACCEPT
+iptables -A INPUT -i "$INTERFACESv4" -p tcp --dport "$proxymon_warnport" -m set --match-set macports src -j ACCEPT
 # SMBSTACK
 # https://github.com/maravento/smbstack
-iptables -A INPUT -i "$INTERFACESv4" -p tcp --dport "$smbstack_web_port" -m set --match-set macports src -j ACCEPT
+iptables -A INPUT -i "$INTERFACESv4" -p tcp --dport "$smbstack_webport" -m set --match-set macports src -j ACCEPT
 
 # COMMONS PORTS
 # SMB / Microsoft-DS
@@ -1223,8 +1223,8 @@ fi
 # squid_mode on: through Squid and PAC; off: direct 80/443
 if [[ "$squid_mode" == on ]]; then
     iptables -t mangle -A PREROUTING -i "$INTERFACESv4" -m set --match-set maclimited src -p tcp -m multiport --dports $WPAD_PORT,80,$squid_port -j ACCEPT
-    iptables -t nat -A PREROUTING -i "$INTERFACESv4" -p tcp --dport 80 -m set --match-set maclimited src -j REDIRECT --to-port "$squid_intercept_port"
-    iptables -A INPUT -i "$INTERFACESv4" -p tcp --dport "$squid_intercept_port" -m set --match-set maclimited src -m conntrack --ctstate DNAT -j ACCEPT
+    iptables -t nat -A PREROUTING -i "$INTERFACESv4" -p tcp --dport 80 -m set --match-set maclimited src -j REDIRECT --to-port "$squid_interceptport"
+    iptables -A INPUT -i "$INTERFACESv4" -p tcp --dport "$squid_interceptport" -m set --match-set maclimited src -m conntrack --ctstate DNAT -j ACCEPT
     iptables -A INPUT -i "$INTERFACESv4" -p tcp -m multiport --dports $WPAD_PORT,$squid_port -m set --match-set maclimited src -j ACCEPT
 else
     # Reset the PAC at once, so browsers fall back to DIRECT without waiting
@@ -1237,13 +1237,13 @@ fi
 # PAC on WPAD_PORT - DHCP option 252, HTTP 80 -> Squid intercept port
 if [[ "$UNIFI_HOTSPOT_ENABLED" == true ]]; then
     if [[ "$squid_mode" == on ]]; then
-        iptables -t mangle -A PREROUTING -i "$INTERFACESv4" -m set --match-set machotspot src -p tcp -m multiport --dports "$cpd_tcp_ports,$WPAD_PORT,80,$squid_port" -j ACCEPT
-        iptables -t nat -A PREROUTING -i "$INTERFACESv4" -p tcp --dport 80 -m set --match-set machotspot src -j REDIRECT --to-port "$squid_intercept_port"
-        iptables -A INPUT -i "$INTERFACESv4" -p tcp --dport "$squid_intercept_port" -m set --match-set machotspot src -m conntrack --ctstate DNAT -j ACCEPT
-        iptables -A INPUT -i "$INTERFACESv4" -p tcp -m multiport --dports "$cpd_tcp_ports,$WPAD_PORT,$squid_port" -m set --match-set machotspot src -j ACCEPT
+        iptables -t mangle -A PREROUTING -i "$INTERFACESv4" -m set --match-set machotspot src -p tcp -m multiport --dports "$portal_tcpports,$WPAD_PORT,80,$squid_port" -j ACCEPT
+        iptables -t nat -A PREROUTING -i "$INTERFACESv4" -p tcp --dport 80 -m set --match-set machotspot src -j REDIRECT --to-port "$squid_interceptport"
+        iptables -A INPUT -i "$INTERFACESv4" -p tcp --dport "$squid_interceptport" -m set --match-set machotspot src -m conntrack --ctstate DNAT -j ACCEPT
+        iptables -A INPUT -i "$INTERFACESv4" -p tcp -m multiport --dports "$portal_tcpports,$WPAD_PORT,$squid_port" -m set --match-set machotspot src -j ACCEPT
     else
-        iptables -t mangle -A PREROUTING -i "$INTERFACESv4" -m set --match-set machotspot src -p tcp -m multiport --dports "$cpd_tcp_ports" -j ACCEPT
-        iptables -A INPUT -i "$INTERFACESv4" -p tcp -m multiport --dports "$cpd_tcp_ports" -m set --match-set machotspot src -j ACCEPT
+        iptables -t mangle -A PREROUTING -i "$INTERFACESv4" -m set --match-set machotspot src -p tcp -m multiport --dports "$portal_tcpports" -j ACCEPT
+        iptables -A INPUT -i "$INTERFACESv4" -p tcp -m multiport --dports "$portal_tcpports" -m set --match-set machotspot src -j ACCEPT
         # Reset the PAC at once, so browsers fall back to DIRECT without waiting
         iptables -A INPUT -i "$INTERFACESv4" -p tcp --dport "$WPAD_PORT" -m set --match-set machotspot src -j REJECT --reject-with tcp-reset
         iptables -A FORWARD -i "$INTERFACESv4" -o "$WAN_IFACE" -p tcp -m multiport --dports 80,443 -m set --match-set machotspot src -j ACCEPT
@@ -1258,8 +1258,8 @@ for check_file in "$ACL_PATH"/mac-*.txt; do
     while IFS=';' read -r client_status client_mac client_rest; do
         [ "$client_status" = "a" ] || continue
         [[ "$client_mac" =~ $UH_MAC ]] || continue
-        client_mac_lc="${client_mac,,}"
-        if ! grep -qxF "$client_mac_lc" <<< "$mac2ip_macs"; then
+        client_maclower="${client_mac,,}"
+        if ! grep -qxF "$client_maclower" <<< "$mac2ip_macs"; then
             log "WARNING: No fixed IP configured for $client_mac -alert"
         fi
     done < "$check_file"
@@ -1271,8 +1271,8 @@ if [[ "$UNIFI_HOTSPOT_ENABLED" == true && -f "$UHM_MACAUTH" ]]; then
     while IFS=';' read -r client_status client_mac client_rest; do
         [ "$client_status" = "a" ] || continue
         [[ "$client_mac" =~ $UH_MAC ]] || continue
-        client_mac_lc="${client_mac,,}"
-        if ! grep -qxF "$client_mac_lc" <<< "$mac2ip_macs"; then
+        client_maclower="${client_mac,,}"
+        if ! grep -qxF "$client_maclower" <<< "$mac2ip_macs"; then
             log "WARNING: No fixed IP configured for $client_mac -alert"
         fi
     done < "$UHM_MACAUTH"

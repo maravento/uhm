@@ -75,23 +75,23 @@ UH_MIN=-9223372036854775808
 UH_MAC_RE='([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}'
 UH_MAC="^${UH_MAC_RE}$"
 
-uhm_log_file="/var/log/uhm.log"
+uhm_logfile="/var/log/uhm.log"
 pydhcp_env="/etc/pydhcp/pydhcp.env"
 uhm_env="/etc/uhm/uhm.env"
 cycle_lock="/var/lock/uhmd-cycle.lock"
-max_grep_lines=3000
-max_upload_bytes=1048576
+log_maxlines=3000
+upload_maxbytes=1048576
 fw_lock="/var/lock/uhmfw.lock"
 
 # ACL line formats, same definitions normalize_acl_lists() enforces in
 # uhmleases.sh. A line the daemon would reject must never be written here.
-acl_ip_re='[0-9.]+'
-acl_host_re='[A-Za-z0-9._-]{1,63}'
-commentable_no_epoch_pattern="^#?a;${UH_MAC_RE};${acl_ip_re};${acl_host_re};\$"
-commentable_epoch_pattern="^#?a;${UH_MAC_RE};${acl_ip_re};${acl_host_re};[0-9]+;\$"
-strict_no_epoch_pattern="^a;${UH_MAC_RE};${acl_ip_re};${acl_host_re};\$"
-strict_epoch_pattern="^a;${UH_MAC_RE};${acl_ip_re};${acl_host_re};[0-9]+;\$"
-bare_mac_pattern="^${UH_MAC_RE}\$"
+acl_ipre='[0-9.]+'
+acl_hostre='[A-Za-z0-9._-]{1,63}'
+acl_fixedpattern="^#?a;${UH_MAC_RE};${acl_ipre};${acl_hostre};\$"
+acl_authpattern="^#?a;${UH_MAC_RE};${acl_ipre};${acl_hostre};[0-9]+;\$"
+acl_blockpattern="^a;${UH_MAC_RE};${acl_ipre};${acl_hostre};\$"
+acl_gracepattern="^a;${UH_MAC_RE};${acl_ipre};${acl_hostre};[0-9]+;\$"
+acl_queuepattern="^${UH_MAC_RE}\$"
 
 # ------------------------------------------------------------------------------
 # FUNCTIONS
@@ -204,21 +204,21 @@ env_keys='UNIFI_HOTSPOT_ENABLED BLOCKDHCP_GRACE_SECONDS UHM_MACAUTH UHM_GRACE UH
 load_env() {
     # PERMS
     # Owner and mode of every .env this script reads
-    local env_specs env_spec env_path env_owner_want env_perms_want
-    local env_owner env_perms key_errors env_key
+    local env_specs env_spec env_path env_owner env_perms
+    local real_owner real_perms key_errors env_key
     env_specs=("$pydhcp_env root:pydhcpd 640" "$uhm_env root:root 600")
     for env_spec in "${env_specs[@]}"; do
-        read -r env_path env_owner_want env_perms_want <<< "$env_spec"
+        read -r env_path env_owner env_perms <<< "$env_spec"
         if [ ! -f "$env_path" ]; then
             json_error "$(basename "$env_path") not found"
             exit 1
         fi
-        env_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
-        env_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
-        if [[ "$env_owner" != "$env_owner_want" ]] \
-           || [[ "$env_perms" != "$env_perms_want" ]]; then
-            if ! chown "$env_owner_want" "$env_path" 2>/dev/null \
-               || ! chmod "$env_perms_want" "$env_path" 2>/dev/null; then
+        real_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
+        real_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
+        if [[ "$real_owner" != "$env_owner" ]] \
+           || [[ "$real_perms" != "$env_perms" ]]; then
+            if ! chown "$env_owner" "$env_path" 2>/dev/null \
+               || ! chmod "$env_perms" "$env_path" 2>/dev/null; then
                 json_error "cannot fix $(basename "$env_path") perms"
                 exit 1
             fi
@@ -290,7 +290,7 @@ load_env() {
         elif ! [[ "$BLOCKDHCP_GRACE_SECONDS" =~ $UH_UINT ]]; then
             key_errors+=("BLOCKDHCP_GRACE_SECONDS invalid seconds")
         elif ! uh_fits "$BLOCKDHCP_GRACE_SECONDS"; then
-            key_errors+=("BLOCKDHCP_GRACE_SECONDS exceeds the Bash integer range")
+            key_errors+=("BLOCKDHCP_GRACE_SECONDS too large")
         fi
     elif [[ "${UNIFI_HOTSPOT_ENABLED:-}" != false ]]; then
         key_errors+=("UNIFI_HOTSPOT_ENABLED must be true or false")
@@ -311,21 +311,21 @@ load_env() {
 load_fw_env() {
     # PERMS
     # Owner and mode of the .env this group reads
-    local env_specs env_spec env_path env_owner_want env_perms_want
-    local env_owner env_perms
+    local env_specs env_spec env_path env_owner env_perms
+    local real_owner real_perms
     env_specs=("$uhm_env root:root 600")
     for env_spec in "${env_specs[@]}"; do
-        read -r env_path env_owner_want env_perms_want <<< "$env_spec"
+        read -r env_path env_owner env_perms <<< "$env_spec"
         if [ ! -f "$env_path" ]; then
             json_error "$(basename "$env_path") not found"
             exit 1
         fi
-        env_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
-        env_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
-        if [[ "$env_owner" != "$env_owner_want" ]] \
-           || [[ "$env_perms" != "$env_perms_want" ]]; then
-            if ! chown "$env_owner_want" "$env_path" 2>/dev/null \
-               || ! chmod "$env_perms_want" "$env_path" 2>/dev/null; then
+        real_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
+        real_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
+        if [[ "$real_owner" != "$env_owner" ]] \
+           || [[ "$real_perms" != "$env_perms" ]]; then
+            if ! chown "$env_owner" "$env_path" 2>/dev/null \
+               || ! chmod "$env_perms" "$env_path" 2>/dev/null; then
                 json_error "cannot fix $(basename "$env_path") perms"
                 exit 1
             fi
@@ -397,7 +397,7 @@ log_status() {
 
     jq -cn --argjson active "$service_active" --arg pid "$service_pid" \
         --arg uptime "$service_uptime" --arg mem "$service_mem" --arg cpu "$service_cpu" \
-        '{active: $active, pid: $pid, uptime: $uptime, mem: $mem, cpu: $cpu, log: "'"$uhm_log_file"'"}'
+        '{active: $active, pid: $pid, uptime: $uptime, mem: $mem, cpu: $cpu, log: "'"$uhm_logfile"'"}'
 }
 
 # Searches every rotation, compressed ones included, oldest first.
@@ -413,19 +413,19 @@ log_grep() {
         json_error "invalid search term"
         return 1
     fi
-    if [[ ! -f "$uhm_log_file" ]]; then
+    if [[ ! -f "$uhm_logfile" ]]; then
         json_error "log file not found"
         return 1
     fi
 
-    file_size=$(stat -c%s "$uhm_log_file" 2>/dev/null || echo 0)
+    file_size=$(stat -c%s "$uhm_logfile" 2>/dev/null || echo 0)
     for rotation in 7 6 5 4 3 2; do
-        [[ -f "$uhm_log_file.$rotation.gz" ]] && log_files+=("$uhm_log_file.$rotation.gz")
+        [[ -f "$uhm_logfile.$rotation.gz" ]] && log_files+=("$uhm_logfile.$rotation.gz")
     done
-    [[ -f "$uhm_log_file.1" ]] && log_files+=("$uhm_log_file.1")
-    log_files+=("$uhm_log_file")
+    [[ -f "$uhm_logfile.1" ]] && log_files+=("$uhm_logfile.1")
+    log_files+=("$uhm_logfile")
     grep_output=$(timeout 20 zcat -f -- "${log_files[@]}" 2>/dev/null \
-        | grep -Fia -e "$search_term" | tail -n "$max_grep_lines" || true)
+        | grep -Fia -e "$search_term" | tail -n "$log_maxlines" || true)
 
     printf '{"rows":'
     print_log_rows "$grep_output"
@@ -436,13 +436,13 @@ log_grep() {
 # returns and the viewer keeps its own position between polls.
 log_tail() {
     local byte_pos="$1" log_lines="$2"
-    local file_size log_data log_rotated bytes_to_read log_chunk partial
+    local file_size log_data log_rotated log_readbytes log_chunk partial
 
-    if [[ ! -f "$uhm_log_file" ]]; then
+    if [[ ! -f "$uhm_logfile" ]]; then
         json_error "log file not found"
         return 1
     fi
-    file_size=$(stat -c%s "$uhm_log_file" 2>/dev/null || echo 0)
+    file_size=$(stat -c%s "$uhm_logfile" 2>/dev/null || echo 0)
 
     [[ "$byte_pos" =~ $UH_UINT ]] \
         && [ "$byte_pos" -le "$file_size" ] 2>/dev/null || byte_pos=0
@@ -451,8 +451,8 @@ log_tail() {
     (( log_lines < 50 )) && log_lines=50
 
     if (( byte_pos == 0 )) || (( byte_pos > file_size )); then
-        log_chunk=$({ cat -- "$uhm_log_file.1" 2>/dev/null
-            head -c "$file_size" "$uhm_log_file" 2>/dev/null; } |
+        log_chunk=$({ cat -- "$uhm_logfile.1" 2>/dev/null
+            head -c "$file_size" "$uhm_logfile" 2>/dev/null; } |
             tail -n "$log_lines"; printf X)
         log_rotated=true
     else
@@ -460,9 +460,9 @@ log_tail() {
             printf '{"rows":[],"pos":%d}\n' "$file_size"
             return 0
         fi
-        bytes_to_read=$(( file_size - byte_pos ))
-        log_chunk=$(tail -c +"$(( byte_pos + 1 ))" "$uhm_log_file" 2>/dev/null \
-            | head -c "$bytes_to_read"; printf X)
+        log_readbytes=$(( file_size - byte_pos ))
+        log_chunk=$(tail -c +"$(( byte_pos + 1 ))" "$uhm_logfile" 2>/dev/null \
+            | head -c "$log_readbytes"; printf X)
         log_rotated=false
     fi
 
@@ -514,11 +514,11 @@ acl_pattern_of() {
     local acl_name="$1"
 
     case "$acl_name" in
-        uhm-auth) printf '%s' "$commentable_epoch_pattern" ;;
-        uhm-grace) printf '%s' "$strict_epoch_pattern" ;;
-        uhm-queue) printf '%s' "$bare_mac_pattern" ;;
-        blockdhcp) printf '%s' "$strict_no_epoch_pattern" ;;
-        *) printf '%s' "$commentable_no_epoch_pattern" ;;
+        uhm-auth) printf '%s' "$acl_authpattern" ;;
+        uhm-grace) printf '%s' "$acl_gracepattern" ;;
+        uhm-queue) printf '%s' "$acl_queuepattern" ;;
+        blockdhcp) printf '%s' "$acl_blockpattern" ;;
+        *) printf '%s' "$acl_fixedpattern" ;;
     esac
 }
 
@@ -577,7 +577,7 @@ acl_write() {
 
     new_content=$(cat) || { json_error "cannot read ACL content"; return 1; }
     byte_count=${#new_content}
-    if (( byte_count > max_upload_bytes )); then
+    if (( byte_count > upload_maxbytes )); then
         json_error "content too large"
         return 1
     fi
@@ -829,14 +829,14 @@ report_mac() {
 }
 
 report_grace() {
-    local now_epoch acl_status mac_addr client_ip client_name grace_ts rest_of_line
+    local now_epoch acl_status mac_addr client_ip client_name grace_ts line_rest
     local total_entries=0 expired_count=0 tmp_file
 
     now_epoch=$(date +%s)
     tmp_file=$(mktemp) || { json_error "cannot create temp file"; return 1; }
     temp_files+=("$tmp_file")
 
-    while IFS=';' read -r acl_status mac_addr client_ip client_name grace_ts rest_of_line; do
+    while IFS=';' read -r acl_status mac_addr client_ip client_name grace_ts line_rest; do
         [[ -z "$acl_status$mac_addr$client_ip$client_name$grace_ts" ]] && continue
         [[ "$acl_status" != "a" ]] && continue
         [[ "$grace_ts" =~ $UH_UINT ]] || continue
@@ -967,15 +967,15 @@ report_search() {
 
 session_cookie=""
 csrf_token=""
-api_base_url=""
+api_baseurl=""
 
 # Derives the API prefix from keys load_env() already validated -- no key
 # checking of its own, KEY CHECK is the only place that validates.
 unifi_require_config() {
     if [[ "$UNIFI_TYPE" == "classic" ]]; then
-        api_base_url="$UNIFI_CONTROLLER_URL/api/s/$UNIFI_SITE"
+        api_baseurl="$UNIFI_CONTROLLER_URL/api/s/$UNIFI_SITE"
     else
-        api_base_url="$UNIFI_CONTROLLER_URL/proxy/network/api/s/$UNIFI_SITE"
+        api_baseurl="$UNIFI_CONTROLLER_URL/proxy/network/api/s/$UNIFI_SITE"
     fi
 }
 
@@ -1039,7 +1039,7 @@ api_get() {
     curl -s "${tls_opts[@]}" -X GET \
         --connect-timeout 10 --max-time "$UHM_API_TIMEOUT_SECONDS" \
         -H @- \
-        "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie"
+        "$api_baseurl/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie"
 }
 
 unifi_fetch() {

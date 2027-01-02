@@ -60,16 +60,16 @@ script_lock="/var/lock/$(basename "$0" .sh).lock"
     exit 1
 }
 exec 200>"$script_lock"
-script_lock_rc=0
-flock -n -E 75 200 || script_lock_rc=$?
-if (( script_lock_rc == 75 )); then
+lock_status=0
+flock -n -E 75 200 || lock_status=$?
+if (( lock_status == 75 )); then
     log "INFO: another uhmreload execution is in progress -skip"
     exit 75
-elif (( script_lock_rc != 0 )); then
+elif (( lock_status != 0 )); then
     log "ERROR: cannot acquire uhmreload lock -abort"
     exit 1
 fi
-unset script_lock_rc
+unset lock_status
 
 # dependencies
 for dep_pkg in util-linux coreutils grep systemd; do
@@ -188,17 +188,17 @@ run_step() {
 uhm_env="/etc/uhm/uhm.env"
 env_specs=("$uhm_env root:root 600")
 for env_spec in "${env_specs[@]}"; do
-    read -r env_path env_owner_want env_perms_want <<< "$env_spec"
+    read -r env_path env_owner env_perms <<< "$env_spec"
     if [ ! -f "$env_path" ]; then
         log "ERROR: $(basename "$env_path") not found -abort"
         exit 1
     fi
-    env_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
-    env_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
-    if [[ "$env_owner" != "$env_owner_want" ]] \
-       || [[ "$env_perms" != "$env_perms_want" ]]; then
-        if chown "$env_owner_want" "$env_path" 2>/dev/null \
-           && chmod "$env_perms_want" "$env_path" 2>/dev/null; then
+    real_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
+    real_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
+    if [[ "$real_owner" != "$env_owner" ]] \
+       || [[ "$real_perms" != "$env_perms" ]]; then
+        if chown "$env_owner" "$env_path" 2>/dev/null \
+           && chmod "$env_perms" "$env_path" 2>/dev/null; then
             log "INFO: $(basename "$env_path") perms fixed -fixed"
         else
             log "ERROR: cannot fix $(basename "$env_path") perms -abort"
@@ -206,8 +206,8 @@ for env_spec in "${env_specs[@]}"; do
         fi
     fi
 done
-unset env_specs env_spec env_path env_owner_want env_perms_want
-unset env_owner env_perms
+unset env_specs env_spec env_path env_owner env_perms
+unset real_owner real_perms
 
 # LOAD_CONF
 # Read known key=value pairs from a config file, without sourcing it
@@ -239,7 +239,7 @@ for env_key in UHM_LEASES_TIMEOUT_SECONDS UHM_IPTABLES_TIMEOUT_SECONDS; do
     elif ! [[ "${!env_key}" =~ $UH_UINT ]] || [[ "${!env_key}" == 0 ]]; then
         key_errors+=("$env_key invalid seconds")
     elif ! uh_fits "${!env_key}"; then
-        key_errors+=("$env_key exceeds the Bash integer range")
+        key_errors+=("$env_key too large")
     fi
 done
 if (( ${#key_errors[@]} > 0 )); then

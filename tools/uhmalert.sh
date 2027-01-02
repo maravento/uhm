@@ -384,17 +384,17 @@ fi
 # Owner and mode of every .env this script reads
 env_specs=("$uhm_env root:root 600")
 for env_spec in "${env_specs[@]}"; do
-    read -r env_path env_owner_want env_perms_want <<< "$env_spec"
+    read -r env_path env_owner env_perms <<< "$env_spec"
     if [ ! -f "$env_path" ]; then
         log "ERROR: $(basename "$env_path") not found -abort"
         exit 1
     fi
-    env_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
-    env_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
-    if [[ "$env_owner" != "$env_owner_want" ]] \
-       || [[ "$env_perms" != "$env_perms_want" ]]; then
-        if chown "$env_owner_want" "$env_path" 2>/dev/null \
-           && chmod "$env_perms_want" "$env_path" 2>/dev/null; then
+    real_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
+    real_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
+    if [[ "$real_owner" != "$env_owner" ]] \
+       || [[ "$real_perms" != "$env_perms" ]]; then
+        if chown "$env_owner" "$env_path" 2>/dev/null \
+           && chmod "$env_perms" "$env_path" 2>/dev/null; then
             log "INFO: $(basename "$env_path") perms fixed -fixed"
         else
             log "ERROR: cannot fix $(basename "$env_path") perms -abort"
@@ -402,8 +402,8 @@ for env_spec in "${env_specs[@]}"; do
         fi
     fi
 done
-unset env_specs env_spec env_path env_owner_want env_perms_want
-unset env_owner env_perms
+unset env_specs env_spec env_path env_owner env_perms
+unset real_owner real_perms
 
 # LOAD_CONF
 # Read known key=value pairs from a config file, without sourcing it
@@ -435,7 +435,7 @@ for env_key in UHM_API_FAIL_THRESHOLD POLL_INTERVAL UHM_API_TIMEOUT_SECONDS; do
         [[ "$env_key" == UHM_API_FAIL_THRESHOLD ]] && key_unit=count || key_unit=seconds
         key_errors+=("$env_key invalid $key_unit")
     elif ! uh_fits "${!env_key}"; then
-        key_errors+=("$env_key exceeds the Bash integer range")
+        key_errors+=("$env_key too large")
     fi
 done
 for env_key in UHM_ALERT_QUIET_PERIOD_SECONDS UHM_ALERT_JITTER_SECONDS UHM_ALERT_DEDUP_SECONDS; do
@@ -446,7 +446,7 @@ for env_key in UHM_ALERT_QUIET_PERIOD_SECONDS UHM_ALERT_JITTER_SECONDS UHM_ALERT
     elif ! [[ "${!env_key}" =~ $UH_UINT ]]; then
         key_errors+=("$env_key invalid seconds")
     elif ! uh_fits "${!env_key}"; then
-        key_errors+=("$env_key exceeds the Bash integer range")
+        key_errors+=("$env_key too large")
     fi
 done
 if (( ${#key_errors[@]} > 0 )); then
@@ -485,11 +485,11 @@ gap_limit=$(uh_calc add "$gap_limit" "$jitter_margin") || {
 # unparseable timestamp) must not kill the whole process.
 
 fail_streak=0
-first_fail_ts=""
+fail_firsttime=""
 alert_sent=0
-last_ts_epoch=0
-last_generic_msg=""
-last_generic_time=0
+fail_lastepoch=0
+generic_lastmsg=""
+generic_lasttime=0
 
 # Time since uhmd.service itself became active (not uhmalert's own
 # uptime) -- UniFi-OS/UniFi Network can take a couple of minutes to come
@@ -534,9 +534,9 @@ echo "$(date '+%Y-%m-%d %H:%M:%S') INFO: uhmalert start..."
 exec 3< <(tail -n0 -F "$log_file" 2>/dev/null)
 
 while true; do
-    if (( alert_sent == 1 && last_ts_epoch != 0 )); then
+    if (( alert_sent == 1 && fail_lastepoch != 0 )); then
         now_epoch=$(date +%s)
-        if (( now_epoch - last_ts_epoch >= gap_limit )); then
+        if (( now_epoch - fail_lastepoch >= gap_limit )); then
             if systemctl is-active --quiet uhmd; then
                 notify "uhm: recovered -- no new failures in the last ${gap_limit}s"
                 log "INFO: recovery notice (no new failures)"
@@ -545,7 +545,7 @@ while true; do
             else
                 log "INFO: uhmd not active, no recovery notice -skip"
                 fail_streak=0
-                last_ts_epoch=0
+                fail_lastepoch=0
             fi
         fi
     fi
@@ -591,7 +591,7 @@ while true; do
         if (( is_connectivity == 0 )) && { [[ "$log_msg" == ERROR:* ]] || [[ "$log_msg" == WARNING:* ]] \
             || [[ "$log_msg" == INFO:*" -up" ]]; }; then
             now_epoch=$(date +%s)
-            if [[ "$log_msg" == "$last_generic_msg" ]] && (( now_epoch - last_generic_time < dedup_window )); then
+            if [[ "$log_msg" == "$generic_lastmsg" ]] && (( now_epoch - generic_lasttime < dedup_window )); then
                 dup_text="${log_msg#* }"
                 case "$dup_text" in
                     *" -abort"|*" -alert"|*" -fallback"|*" -skip"|*" -retry"|*" -fixed"|*" -up")
@@ -606,8 +606,8 @@ while true; do
                 fi
                 continue
             fi
-            last_generic_msg="$log_msg"
-            last_generic_time="$now_epoch"
+            generic_lastmsg="$log_msg"
+            generic_lasttime="$now_epoch"
             notify "uhm: $log_msg"
             continue
         fi
@@ -620,13 +620,13 @@ while true; do
         # Gap since the last matching failure is bigger than one cycle
         # (plus margin) -- cycles succeeded silently in between, so this is
         # a fresh outage, not a continuation of the previous one.
-        if (( last_ts_epoch != 0 )) && (( line_epoch - last_ts_epoch > gap_limit )); then
+        if (( fail_lastepoch != 0 )) && (( line_epoch - fail_lastepoch > gap_limit )); then
             fail_streak=0
             alert_sent=0
         fi
-        last_ts_epoch=$line_epoch
+        fail_lastepoch=$line_epoch
         fail_streak=$(( fail_streak + 1 ))
-        (( fail_streak == 1 )) && first_fail_ts="$line_ts"
+        (( fail_streak == 1 )) && fail_firsttime="$line_ts"
 
         if (( fail_streak == fail_threshold )) && (( alert_sent == 0 )); then
             uhmd_start=$(uhmd_started_at)
@@ -634,8 +634,8 @@ while true; do
                 log "INFO: $fail_streak failures within startup grace -skip"
                 fail_streak=0
             else
-                notify "uhm: $fail_streak consecutive failed cycles reaching the controller (since $first_fail_ts)"
-                log "INFO: $fail_streak failed cycles since $first_fail_ts"
+                notify "uhm: $fail_streak consecutive failed cycles reaching the controller (since $fail_firsttime)"
+                log "INFO: $fail_streak failed cycles since $fail_firsttime"
                 alert_sent=1
             fi
         fi

@@ -74,14 +74,14 @@ check_requirements() {
             check_port tcp 4048 "web interface"
             check_ipv4_interfaces
             check_internet
-            lan_change_requested=false
+            lan_changerequested=false
             check_preinstalled
             select_network_interfaces
-            read_lan_ipv4 "$lan_iface" "${UHM_SERVER_IP:-}"
-            if [[ -t 0 && -z "${UHM_LAN_IFACE:-}${UHM_SERVER_IP:-}" ]]; then
+            read_lan_ipv4 "$lan_iface" "${uhm_serverip:-}"
+            if [[ -t 0 && -z "${uhm_laniface:-}${uhm_serverip:-}" ]]; then
                 select_setup_lan_settings "$lan_iface" || exit 1
             else
-                check_static_lan "$lan_iface" "${lan_cidr_answer%/*}"
+                check_static_lan "$lan_iface" "${lan_cidranswer%/*}"
             fi
             return 0
             ;;
@@ -202,18 +202,18 @@ hotspot_dir="/etc/uhm"
 core_dir="${hotspot_dir}/core"
 tools_dir="${hotspot_dir}/tools"
 acl_dir="${hotspot_dir}/acl"
-acl_base_dir="/etc/acl"
-acl_mac_dir="$acl_base_dir"
+acl_basedir="/etc/acl"
+acl_macdir="$acl_basedir"
 uhm_env="${hotspot_dir}/uhm.env"
 pydhcp_env="/etc/pydhcp/pydhcp.env"
 uhmbk_script="${tools_dir}/uhmbk.sh"
 log_file="${script_dir}/uhmsetup.log"
 { > "$log_file"; } 2>/dev/null || true
-uhm_log_file="/var/log/uhm.log"
+uhm_logfile="/var/log/uhm.log"
 logrotate_file="/etc/logrotate.d/uhm"
 fw_dir="${hotspot_dir}/fw"
-uhm_iptables_dest="${fw_dir}/uhmiptables.sh"
-fw_conf_dest="${fw_dir}/toggles.conf"
+fw_iptablesdest="${fw_dir}/uhmiptables.sh"
+fw_togglesdest="${fw_dir}/toggles.conf"
 service_dest="/etc/systemd/system/uhmd.service"
 web_root="/var/www/uhm"
 web_port="4048"
@@ -229,8 +229,8 @@ repo_uhmd="${repo_core}/uhmd.sh"
 repo_web="${script_dir}/web"
 repo_config="${script_dir}/config"
 repo_uhmweb="${repo_config}/web"
-repo_fw_conf="${repo_config}/fw/toggles.conf"
-repo_fw_iptables="${repo_config}/fw/uhmiptables.sh"
+repo_fwtoggles="${repo_config}/fw/toggles.conf"
+repo_fwiptables="${repo_config}/fw/uhmiptables.sh"
 repo_service="${repo_config}/service/uhmd.service"
 
 # Required apt packages
@@ -410,15 +410,15 @@ update_error() {
 }
 
 update_reset() {
-    update_cron_file="$1"
+    update_cronfile="$1"
     update_files=()
     update_jobs=()
     update_services=()
-    update_stopped_services=()
+    update_stoppedservices=()
     update_copying=0
-    update_cron_paused=0
-    update_cron_existed=0
-    update_cron_already_paused=0
+    update_cronpaused=0
+    update_cronexisted=0
+    update_pausedbefore=0
 }
 
 update_file() {
@@ -537,25 +537,25 @@ update_backup() {
 }
 
 update_begin() {
-    export UPDATE_CRON_OWNER="$$"
+    export update_cronowner="$$"
     trap 'update_cleanup "$?"' EXIT
-    local disabled="${update_cron_file}.update-disabled"
-    [ ! -L "${update_cron_file}.lock" ] || update_error "invalid cron lock: $update_cron_file"
-    (umask 077; : >> "${update_cron_file}.lock") || update_error "cannot open cron lock: $update_cron_file"
-    exec 203>"${update_cron_file}.lock" || update_error "cannot open cron lock: $update_cron_file"
-    flock -n 203 || update_error "cron file is being changed: $(basename "$update_cron_file")"
+    local disabled="${update_cronfile}.update-disabled"
+    [ ! -L "${update_cronfile}.lock" ] || update_error "invalid cron lock: $update_cronfile"
+    (umask 077; : >> "${update_cronfile}.lock") || update_error "cannot open cron lock: $update_cronfile"
+    exec 203>"${update_cronfile}.lock" || update_error "cannot open cron lock: $update_cronfile"
+    flock -n 203 || update_error "cron file is being changed: $(basename "$update_cronfile")"
     if [ -e "$disabled" ] || [ -L "$disabled" ]; then
         [ -f "$disabled" ] && [ ! -L "$disabled" ] || update_error "invalid paused cron: $(basename "$disabled")"
-        [ ! -e "$update_cron_file" ] || update_error "both active and paused cron exist: $(basename "$update_cron_file")"
-        update_cron_already_paused=1
-        update_cron_paused=1
-    elif [ -e "$update_cron_file" ]; then
-        mv -T -- "$update_cron_file" "$disabled" || update_error "cannot pause cron: $update_cron_file"
-        update_cron_existed=1
-        update_cron_paused=1
+        [ ! -e "$update_cronfile" ] || update_error "both active and paused cron exist: $(basename "$update_cronfile")"
+        update_pausedbefore=1
+        update_cronpaused=1
+    elif [ -e "$update_cronfile" ]; then
+        mv -T -- "$update_cronfile" "$disabled" || update_error "cannot pause cron: $update_cronfile"
+        update_cronexisted=1
+        update_cronpaused=1
     else
-        (umask 077; set -C; : > "$disabled") || update_error "cannot pause cron: $update_cron_file"
-        update_cron_paused=1
+        (umask 077; set -C; : > "$disabled") || update_error "cannot pause cron: $update_cronfile"
+        update_cronpaused=1
     fi
     exec 203>&-
 }
@@ -600,7 +600,7 @@ update_stop_service() {
             update_error "[2/2] unexpected service state"
             ;;
     esac
-    update_stopped_services+=("$unit")
+    update_stoppedservices+=("$unit")
     systemctl stop "$unit" || update_error "cannot stop service: $unit"
     state=$(systemctl show -p ActiveState --value "$unit") || update_error "cannot inspect stopped: $unit"
     [[ "$state" = inactive || "$state" = failed ]] || {
@@ -614,7 +614,7 @@ update_wait_jobs() {
     for script in "${update_jobs[@]}"; do
         update_wait "$script"
     done
-    for unit in "${update_stopped_services[@]}"; do
+    for unit in "${update_stoppedservices[@]}"; do
         state=$(systemctl show -p ActiveState --value "$unit") || update_error "cannot inspect stopped: $unit"
         [[ "$state" = inactive || "$state" = failed ]] || update_error "service restarted in update: $unit"
     done
@@ -670,9 +670,9 @@ update_resume() {
 
 update_finish() {
     update_resume
-    rm -f -- "${update_cron_file}.update-disabled" || update_error "cannot finish cron update: $(basename "$update_cron_file")"
+    rm -f -- "${update_cronfile}.update-disabled" || update_error "cannot finish cron update: $(basename "$update_cronfile")"
     trap - EXIT
-    unset UPDATE_CRON_OWNER
+    unset update_cronowner
 }
 
 update_cleanup() {
@@ -682,16 +682,16 @@ update_cleanup() {
         for unit in "${update_services[@]}"; do
             systemctl start "$unit" || warn "cannot resume $unit -alert"
         done
-        if (( update_cron_paused && ! update_cron_already_paused )); then
-            if (( update_cron_existed )); then
-                mv -T -- "${update_cron_file}.update-disabled" "$update_cron_file" \
+        if (( update_cronpaused && ! update_pausedbefore )); then
+            if (( update_cronexisted )); then
+                mv -T -- "${update_cronfile}.update-disabled" "$update_cronfile" \
                     || warn "cannot restore paused cron -alert"
             else
-                rm -f -- "${update_cron_file}.update-disabled" || warn "cannot clear paused cron -alert"
+                rm -f -- "${update_cronfile}.update-disabled" || warn "cannot clear paused cron -alert"
             fi
         fi
     else
-        if rm -f -- "$update_cron_file"; then
+        if rm -f -- "$update_cronfile"; then
             warn "update failed; cron remains disabled -alert"
         else
             warn "cannot keep project cron paused -alert"
@@ -715,7 +715,7 @@ cron_d_write() (
     (umask 077; : >> "${cron_file}.lock") || return 1
     exec 201>"${cron_file}.lock" || return 1
     flock -x 201 || return 1
-    if [ -e "${cron_file}.update-disabled" ] && [ "${UPDATE_CRON_OWNER:-}" != "$$" ]; then
+    if [ -e "${cron_file}.update-disabled" ] && [ "${update_cronowner:-}" != "$$" ]; then
         return 1
     fi
     [ ! -L "$cron_file" ] || return 1
@@ -896,7 +896,7 @@ choose_lan_interface() {
     if [ -n "$preset_iface" ]; then
         for iface_name in "${lan_candidates[@]}"; do
             if [ "$preset_iface" = "$iface_name" ]; then
-                lan_iface_answer="$preset_iface"
+                lan_ifaceanswer="$preset_iface"
                 return 0
             fi
         done
@@ -919,7 +919,7 @@ choose_lan_interface() {
         echo ""
         if [[ "$iface_choice" =~ $UH_UINT ]] && [ "${#iface_choice}" -le 5 ] \
            && [ "$iface_choice" -ge 1 ] && [ "$iface_choice" -le "${#lan_candidates[@]}" ]; then
-            lan_iface_answer="${lan_candidates[$((iface_choice - 1))]}"
+            lan_ifaceanswer="${lan_candidates[$((iface_choice - 1))]}"
             return 0
         fi
         log "INFO: invalid $iface_label interface selection -retry"
@@ -930,10 +930,10 @@ select_network_interfaces() {
     local -a network_candidates=()
     mapfile -t network_candidates < <(list_ipv4_ifaces)
     (( ${#network_candidates[@]} >= 2 )) || abort "two active interfaces with IPv4 are required -abort"
-    choose_lan_interface "${UHM_WAN_IFACE:-}" "" WAN
-    wan_iface="$lan_iface_answer"
-    choose_lan_interface "${UHM_LAN_IFACE:-}" "$wan_iface" LAN
-    lan_iface="$lan_iface_answer"
+    choose_lan_interface "${uhm_waniface:-}" "" WAN
+    wan_iface="$lan_ifaceanswer"
+    choose_lan_interface "${uhm_laniface:-}" "$wan_iface" LAN
+    lan_iface="$lan_ifaceanswer"
 }
 
 # check persistent static IPv4
@@ -1151,16 +1151,16 @@ setup_lan_default_route() {
 select_setup_lan_settings() {
     local iface="$1" condition mask address prefix answer
     local lan_gateway lan_metric
-    lan_original_cidr="$lan_cidr_answer"
-    condition=$(lan_ipv4_condition "$iface" "${lan_original_cidr%/*}")
-    mask=$(setup_lan_mask "${lan_original_cidr#*/}")
+    lan_originalcidr="$lan_cidranswer"
+    condition=$(lan_ipv4_condition "$iface" "${lan_originalcidr%/*}")
+    mask=$(setup_lan_mask "${lan_originalcidr#*/}")
     setup_lan_default_route "$iface" || abort "cannot identify the LAN default route -abort"
     case "$condition" in
         static)
             printf 'LAN %s: IPv4 %s, mask %s, gateway %s\n' \
-                "$iface" "${lan_original_cidr%/*}" "$mask" "${lan_gateway:-none}"
-            if (( ${lan_original_cidr#*/} < 31 )) &&
-                setup_lan_host "${lan_original_cidr%/*}" "$lan_original_cidr"; then
+                "$iface" "${lan_originalcidr%/*}" "$mask" "${lan_gateway:-none}"
+            if (( ${lan_originalcidr#*/} < 31 )) &&
+                setup_lan_host "${lan_originalcidr%/*}" "$lan_originalcidr"; then
                 while true; do
                     read -r -p 'Keep the LAN IPv4 settings? [Y/n]: ' answer \
                         || abort "cannot read LAN confirmation -abort"
@@ -1180,8 +1180,8 @@ select_setup_lan_settings() {
         read -r -p "Enter LAN netmask [$mask]: " answer || abort "cannot read LAN mask -abort"
         prefix=$(setup_lan_prefix "${answer:-$mask}") || prefix=
         if [[ -n "$prefix" ]] && setup_lan_host "$address" "$address/$prefix"; then
-            lan_cidr_answer="$address/$prefix"
-            lan_change_requested=true
+            lan_cidranswer="$address/$prefix"
+            lan_changerequested=true
             return 0
         fi
         info "invalid LAN IPv4 or netmask -retry"
@@ -1316,7 +1316,7 @@ setup_lan_stage_netplan() {
                 timeout -k 1s 8s netplan set --root-dir "$stage" "$lan_origin.gateway4=$lan_gateway" || return 1
             fi
         elif grep -Eq '(to: (-?default|0\.0\.0\.0/0)|^- to: ("default"|"0\.0\.0\.0/0"))$' <<< "$existing_routes"; then
-            [[ "$lan_gateway" == "$lan_previous_gateway" ]] || return 1
+            [[ "$lan_gateway" == "$lan_previousgateway" ]] || return 1
         else
             timeout -k 1s 8s netplan set --root-dir "$stage" \
                 "$lan_origin.routes=[{to: default, via: $lan_gateway, metric: $lan_metric}]" || return 1
@@ -1337,7 +1337,7 @@ setup_lan_is_active() {
 
 apply_setup_lan() (
     local iface="$1" old="$2" new="$3" temp file base current addresses address dns_raw
-    local lan_backend lan_origin lan_uuid lan_gateway lan_metric lan_previous_gateway
+    local lan_backend lan_origin lan_uuid lan_gateway lan_metric lan_previousgateway
     local committed=false changed=false mode old_condition
     local -a modified=() lan_dns=() options=()
     setup_lan_is_active "$iface" "$old" || abort "LAN settings changed during setup -abort"
@@ -1346,7 +1346,7 @@ apply_setup_lan() (
         || abort "cannot verify current LAN IPv4 -abort"
     setup_lan_origin "$iface" || abort "cannot identify a supported LAN configuration -abort"
     setup_lan_default_route "$iface" || abort "cannot identify the LAN default route -abort"
-    lan_previous_gateway="$lan_gateway"
+    lan_previousgateway="$lan_gateway"
     if [[ -n "$lan_gateway" ]]; then
         while [[ "$lan_gateway" == "${new%/*}" ]] || ! setup_lan_host "$lan_gateway" "$new"; do
             read -r -p 'Enter LAN gateway for the new subnet: ' lan_gateway \
@@ -1542,7 +1542,7 @@ setup_networkd_has_ipv4() {
 setup_stage_networkd() {
     local file="$1" old="$2" new="$3"
     awk -v old="$old" -v new="$new" -v gateway="$lan_gateway" \
-        -v previous="$lan_previous_gateway" -v metric="$lan_metric" -v dns="${lan_dns[*]}" '
+        -v previous="$lan_previousgateway" -v metric="$lan_metric" -v dns="${lan_dns[*]}" '
         function finish_network() {
             print "DHCP=" (dhcp ~ /^(yes|true|on|1|ipv6)$/ ? "ipv6" : "no")
             print "Address=" new
@@ -1602,7 +1602,7 @@ read_lan_ipv4() {
     if [ -n "$preset_ip" ]; then
         for candidate_cidr in "${lan_addresses[@]}"; do
             if [ "${candidate_cidr%/*}" = "$preset_ip" ]; then
-                lan_cidr_answer="$candidate_cidr"
+                lan_cidranswer="$candidate_cidr"
                 return 0
             fi
         done
@@ -1610,7 +1610,7 @@ read_lan_ipv4() {
         exit 1
     fi
     if (( ${#lan_addresses[@]} == 1 )); then
-        lan_cidr_answer="${lan_addresses[0]}"
+        lan_cidranswer="${lan_addresses[0]}"
         return 0
     fi
     echo ""
@@ -1629,7 +1629,7 @@ read_lan_ipv4() {
         echo ""
         if [[ "$ipv4_choice" =~ $UH_UINT ]] && [ "${#ipv4_choice}" -le 5 ] \
            && [ "$ipv4_choice" -ge 1 ] && [ "$ipv4_choice" -le "${#lan_addresses[@]}" ]; then
-            lan_cidr_answer="${lan_addresses[$((ipv4_choice - 1))]}"
+            lan_cidranswer="${lan_addresses[$((ipv4_choice - 1))]}"
             return 0
         fi
         log "INFO: invalid LAN IPv4 selection -retry"
@@ -1940,28 +1940,28 @@ hotspot_range_defaults() {
 # SETUP WIZARD
 # Collects every value uhm.env needs and writes the block
 run_setup_wizard() {
-    local cfg_ini_range cfg_end_range cfg_essid
-    local cfg_poll_interval cfg_grace_seconds
-    local cfg_unifi_user cfg_unifi_pass cfg_reload_script
+    local cfg_inirange cfg_endrange cfg_essid
+    local cfg_pollinterval cfg_graceseconds
+    local cfg_unifiuser cfg_unifipass cfg_reloadscript
     local found_url found_type
     while true; do
-        ask "UniFi admin username" "admin" cfg_unifi_user
-        [[ "$cfg_unifi_user" == [\"\']* || "$cfg_unifi_user" == *[\"\'] ]] || break
+        ask "UniFi admin username" "admin" cfg_unifiuser
+        [[ "$cfg_unifiuser" == [\"\']* || "$cfg_unifiuser" == *[\"\'] ]] || break
         info "Username: no quote at either end -retry"
     done
     local pass_empty=0
     while true; do
-        IFS= read -rsp " UniFi admin password: " cfg_unifi_pass \
+        IFS= read -rsp " UniFi admin password: " cfg_unifipass \
             || abort "cannot read the UniFi password -abort"
         echo ""
         # load_uhm_env rejects a value that starts or ends with a quote or a
         # space, so uhmd would abort on every start.
-        if [[ "$cfg_unifi_pass" == [\"\'[:space:]]* \
-           || "$cfg_unifi_pass" == *[\"\'[:space:]] ]]; then
+        if [[ "$cfg_unifipass" == [\"\'[:space:]]* \
+           || "$cfg_unifipass" == *[\"\'[:space:]] ]]; then
             info "Password: no quote or space at either end -retry"
             continue
         fi
-        [[ -n "$cfg_unifi_pass" ]] && break
+        [[ -n "$cfg_unifipass" ]] && break
         pass_empty=$((pass_empty + 1))
         (( pass_empty < 3 )) || abort "UniFi password cannot be empty -abort"
         info "Password cannot be empty -retry"
@@ -1972,7 +1972,7 @@ run_setup_wizard() {
     # down, unexpected port); there is no sensible manual fallback to ask for.
     discovered_url=""
     discovered_type=""
-    if discover_unifi_controller "$cfg_unifi_user" "$cfg_unifi_pass" "$SERVER_IP"; then
+    if discover_unifi_controller "$cfg_unifiuser" "$cfg_unifipass" "$SERVER_IP"; then
         found_url="$discovered_url"
         found_type="$discovered_type"
     else
@@ -1980,7 +1980,7 @@ run_setup_wizard() {
     fi
     # UNIFI_SITE takes the site's internal name, not the name shown in UniFi
     local site_list=() site_answer cfg_site=""
-    mapfile -t site_list < <(fetch_unifi "$found_url" "$found_type" "$cfg_unifi_user" "$cfg_unifi_pass" self/sites \
+    mapfile -t site_list < <(fetch_unifi "$found_url" "$found_type" "$cfg_unifiuser" "$cfg_unifipass" self/sites \
         | jq -r '.data[]? | select(.name | type == "string" and test("^[a-zA-Z0-9._-]+$")) | "\(.name)\t\(.desc // .name)"' 2>/dev/null)
     if (( ${#site_list[@]} == 0 )); then
         cfg_site=default
@@ -2010,7 +2010,7 @@ run_setup_wizard() {
         done
     fi
     local ssid_list=() ssid_config
-    ssid_config=$(fetch_unifi "$found_url" "$found_type" "$cfg_unifi_user" "$cfg_unifi_pass" "s/$cfg_site/rest/wlanconf" \
+    ssid_config=$(fetch_unifi "$found_url" "$found_type" "$cfg_unifiuser" "$cfg_unifipass" "s/$cfg_site/rest/wlanconf" \
         | jq -esc '
             if length == 1 and .[0].meta.rc == "ok" and (.[0].data | type == "array")
             then [.[0].data[]
@@ -2052,9 +2052,9 @@ run_setup_wizard() {
         abort "[2/2] rename it: no quote or space at its ends -abort"
     fi
 
-    local cfg_hotspot_enabled=false
+    local cfg_hotspotenabled=false
     if [[ -n "$cfg_essid" ]]; then
-        cfg_hotspot_enabled=""
+        cfg_hotspotenabled=""
         local hotspot_answer hotspot_attempt
         local portal_host portal_redirect
         portal_host=${found_url#https://}
@@ -2080,44 +2080,44 @@ run_setup_wizard() {
                         warn "port 8880 unreachable or redirects to HTTPS -alert"
                         continue
                     fi
-                    cfg_hotspot_enabled=true
+                    cfg_hotspotenabled=true
                     break
                     ;;
-                [Nn]|[Nn][Oo]) cfg_hotspot_enabled=false; break ;;
+                [Nn]|[Nn][Oo]) cfg_hotspotenabled=false; break ;;
                 *) info "answer yes or no -retry" ;;
             esac
         done
-        [[ -n "$cfg_hotspot_enabled" ]] || abort "Hotspot not confirmed; check SSID and rerun -abort"
+        [[ -n "$cfg_hotspotenabled" ]] || abort "Hotspot not confirmed; check SSID and rerun -abort"
     fi
 
-    cfg_ini_range=""
-    cfg_end_range=""
-    if [[ "$cfg_hotspot_enabled" == true ]]; then
+    cfg_inirange=""
+    cfg_endrange=""
+    if [[ "$cfg_hotspotenabled" == true ]]; then
         # Two full addresses, the same shape pydhcp already uses for its own pool
         # (SERV_INI_RANGE_BLOCK/SERV_END_RANGE_BLOCK) -- no netmask is assumed.
         echo "Range of fixed addresses handed to voucher-authorized guests"
         echo "Network: ${SERV_SUBNET}/${SERV_MASK}"
         echo "pydhcp block pool: ${SERV_INI_RANGE_BLOCK}-${SERV_END_RANGE_BLOCK}"
-        local default_range range_start_default range_end_default
+        local default_range range_defaultstart range_defaultend
         default_range=$(hotspot_range_defaults)
-        read -r range_start_default range_end_default <<< "$default_range"
+        read -r range_defaultstart range_defaultend <<< "$default_range"
         while true; do
-            ask_ip "Hotspot range start" "$range_start_default" cfg_ini_range
-            ask_ip "Hotspot range end" "$range_end_default" cfg_end_range
-            if ! ip_le "$cfg_ini_range" "$cfg_end_range"; then
+            ask_ip "Hotspot range start" "$range_defaultstart" cfg_inirange
+            ask_ip "Hotspot range end" "$range_defaultend" cfg_endrange
+            if ! ip_le "$cfg_inirange" "$cfg_endrange"; then
                 info "Hotspot range is inverted -retry"
                 continue
             fi
-            if ! ip_is_usable_host "$cfg_ini_range" "$SERV_SUBNET" "$SERV_MASK" \
-               || ! ip_is_usable_host "$cfg_end_range" "$SERV_SUBNET" "$SERV_MASK"; then
+            if ! ip_is_usable_host "$cfg_inirange" "$SERV_SUBNET" "$SERV_MASK" \
+               || ! ip_is_usable_host "$cfg_endrange" "$SERV_SUBNET" "$SERV_MASK"; then
                 info "range ends must be usable hosts in the subnet -retry"
                 continue
             fi
-            if ranges_overlap "$cfg_ini_range" "$cfg_end_range" "$SERVER_IP" "$SERVER_IP"; then
+            if ranges_overlap "$cfg_inirange" "$cfg_endrange" "$SERVER_IP" "$SERVER_IP"; then
                 info "Invalid Hotspot range: SERVER_IP is inside -retry"
                 continue
             fi
-            if ranges_overlap "$cfg_ini_range" "$cfg_end_range" \
+            if ranges_overlap "$cfg_inirange" "$cfg_endrange" \
                                "$SERV_INI_RANGE_BLOCK" "$SERV_END_RANGE_BLOCK"; then
                 info "Invalid Hotspot range: overlaps pydhcp pool -retry"
                 continue
@@ -2126,7 +2126,7 @@ run_setup_wizard() {
         done
     fi
     check_unifi_versions "$found_type"
-    local cfg_cert_pin=""
+    local cfg_certpin=""
     local pin_host="${found_url#*://}"
     pin_host="${pin_host%%/*}"
     local pin_port="443"
@@ -2134,43 +2134,43 @@ run_setup_wizard() {
         pin_port="${pin_host##*:}"
         pin_host="${pin_host%%:*}"
     fi
-    cfg_cert_pin=$(openssl s_client -connect "${pin_host}:${pin_port}" -servername "$pin_host" </dev/null 2>/dev/null \
+    cfg_certpin=$(openssl s_client -connect "${pin_host}:${pin_port}" -servername "$pin_host" </dev/null 2>/dev/null \
         | openssl x509 -pubkey -noout 2>/dev/null \
         | openssl pkey -pubin -outform der 2>/dev/null \
         | openssl dgst -sha256 -binary 2>/dev/null \
         | openssl enc -base64 2>/dev/null) || true
-    if [[ -n "$cfg_cert_pin" ]]; then
-        cfg_cert_pin="sha256//${cfg_cert_pin}"
+    if [[ -n "$cfg_certpin" ]]; then
+        cfg_certpin="sha256//${cfg_certpin}"
         info "TLS certificate pinned"
     else
         warn "[1/2] Could not compute TLS certificate pin"
         warn "[2/2] uhmd will connect without pinning -alert"
     fi
-    cfg_reload_script="${core_dir}/uhmreload.sh"
-    [ -f "$cfg_reload_script" ] && [ -x "$cfg_reload_script" ] \
+    cfg_reloadscript="${core_dir}/uhmreload.sh"
+    [ -f "$cfg_reloadscript" ] && [ -x "$cfg_reloadscript" ] \
         || abort "reload script not found or not executable -abort"
-    ask_number "Daemon poll interval in seconds (POLL_INTERVAL)" "20" cfg_poll_interval
-    cfg_grace_seconds=""
-    if [[ "$cfg_hotspot_enabled" == true ]]; then
-        ask_number "Grace period before blocking unknown MACs in seconds (BLOCKDHCP_GRACE_SECONDS)" "86400" cfg_grace_seconds
+    ask_number "Daemon poll interval in seconds (POLL_INTERVAL)" "20" cfg_pollinterval
+    cfg_graceseconds=""
+    if [[ "$cfg_hotspotenabled" == true ]]; then
+        ask_number "Grace period before blocking unknown MACs in seconds (BLOCKDHCP_GRACE_SECONDS)" "86400" cfg_graceseconds
     fi
     echo "mac-*.txt files assign fixed IPv4 addresses to approved devices"
-    if [[ "$cfg_hotspot_enabled" == true ]]; then
+    if [[ "$cfg_hotspotenabled" == true ]]; then
         echo "Approved devices bypass the captive portal"
     fi
     echo "Files are stored in /etc/acl/ and managed manually"
-    acl_prepare "$acl_mac_dir" 700 600
+    acl_prepare "$acl_macdir" 700 600
     info "Add your mac-*.txt files to /etc/acl/"
     (
         umask 077
-        local essid_answer user_answer pass_answer url_answer reload_script_answer
+        local essid_answer user_answer pass_answer url_answer reload_scriptanswer
         # Written verbatim: uhm.env holds bare KEY=value lines, so a value
         # never needs escaping and load_uhm_env would read any added backslash
         # as part of the value.
         essid_answer="$cfg_essid"
-        user_answer="$cfg_unifi_user"
-        pass_answer="$cfg_unifi_pass"
-        reload_script_answer="$cfg_reload_script"
+        user_answer="$cfg_unifiuser"
+        pass_answer="$cfg_unifipass"
+        reload_scriptanswer="$cfg_reloadscript"
         url_answer="$found_url"
 
         # uhm.env holds only uhm's own keys. pydhcp's values (network,
@@ -2193,7 +2193,7 @@ WAN_IFACE=${wan_iface}
 # UniFi
 # Guest SSID
 UHM_ESSID=${essid_answer}
-UNIFI_HOTSPOT_ENABLED=${cfg_hotspot_enabled}
+UNIFI_HOTSPOT_ENABLED=${cfg_hotspotenabled}
 # Unifi Access
 UNIFI_CONTROLLER_URL=${url_answer}
 UNIFI_USERNAME=${user_answer}
@@ -2203,25 +2203,25 @@ UNIFI_SITE=${cfg_site}
 # Unifi type (classic or unifi-os)
 UNIFI_TYPE=${found_type}
 # Cert
-UNIFI_CERT_PIN=${cfg_cert_pin}
+UNIFI_CERT_PIN=${cfg_certpin}
 
 # Hotspot
 # Hotspot Range
-UHM_INI_RANGE=${cfg_ini_range}
-UHM_END_RANGE=${cfg_end_range}
+UHM_INI_RANGE=${cfg_inirange}
+UHM_END_RANGE=${cfg_endrange}
 
 # Daemon
-POLL_INTERVAL=${cfg_poll_interval}
+POLL_INTERVAL=${cfg_pollinterval}
 STARTUP_GRACE_SECONDS=120
 RELOAD_SAFETY_INTERVAL_SECONDS=3600
-BLOCKDHCP_GRACE_SECONDS=${cfg_grace_seconds}
+BLOCKDHCP_GRACE_SECONDS=${cfg_graceseconds}
 
 # Scripts
-UHM_RELOAD=${reload_script_answer}
+UHM_RELOAD=${reload_scriptanswer}
 UHM_LEASES=${core_dir}/uhmleases.sh
 # Firewall, switches in toggles.conf
-UHM_IPTABLES=${uhm_iptables_dest}
-UHM_TOGGLES=${fw_conf_dest}
+UHM_IPTABLES=${fw_iptablesdest}
+UHM_TOGGLES=${fw_togglesdest}
 
 # Timeouts
 UHM_LEASES_TIMEOUT_SECONDS=120
@@ -2298,24 +2298,24 @@ deploy_scripts() {
 
 deploy_uhmiptables() {
     install -d -m 700 -o root -g root -- "$fw_dir"
-    if [[ -f "$uhm_iptables_dest" ]]; then
+    if [[ -f "$fw_iptablesdest" ]]; then
         info "uhmiptables.sh already exists -skip"
         return 0
     fi
-    install -m 750 -o root -g root "$repo_fw_iptables" "$uhm_iptables_dest"
-    info "Firewall deployed to $uhm_iptables_dest"
+    install -m 750 -o root -g root "$repo_fwiptables" "$fw_iptablesdest"
+    info "Firewall deployed to $fw_iptablesdest"
 }
 
 # Firewall switches read by uhmiptables.sh and edited from FWView. The file
 # belongs to the administrator once deployed, so an existing one is kept.
 deploy_fw_switches() {
     install -d -m 700 -o root -g root -- "$fw_dir"
-    if [[ -e "$fw_conf_dest" ]]; then
+    if [[ -e "$fw_togglesdest" ]]; then
         info "toggles.conf already exists -skip"
         return 0
     fi
-    install -m 600 -o root -g root "$repo_fw_conf" "$fw_conf_dest"
-    info "Switches deployed to $fw_conf_dest"
+    install -m 600 -o root -g root "$repo_fwtoggles" "$fw_togglesdest"
+    info "Switches deployed to $fw_togglesdest"
 }
 
 deploy_web_sudo_rule() (
@@ -2457,14 +2457,14 @@ install_logrotate() {
     # time, instead of leaving it to whichever of uhmd.sh/uhmreload.sh/
     # uhmleases.sh happens to create it first (tee -a defaults) or waiting for
     # logrotate's first cycle (create 640 root www-data only applies on rotation).
-    if [[ ! -f "$uhm_log_file" ]]; then
-        touch "$uhm_log_file" || return 1
+    if [[ ! -f "$uhm_logfile" ]]; then
+        touch "$uhm_logfile" || return 1
     fi
-    chmod 640 "$uhm_log_file" || return 1
-    chown root:www-data "$uhm_log_file" || return 1
+    chmod 640 "$uhm_logfile" || return 1
+    chown root:www-data "$uhm_logfile" || return 1
     # Rotations already on disk: the web panel reads and searches them too.
     local rotated_log
-    for rotated_log in "$uhm_log_file".*; do
+    for rotated_log in "$uhm_logfile".*; do
         [[ -f "$rotated_log" ]] || continue
         chmod 640 "$rotated_log" && chown root:www-data "$rotated_log" || return 1
     done
@@ -2473,7 +2473,7 @@ install_logrotate() {
         warn "$(basename "$logrotate_file") missing -alert"
     fi
     cat > "$logrotate_file" <<EOF
-${uhm_log_file} {
+${uhm_logfile} {
     weekly
     rotate 7
     compress
@@ -2493,7 +2493,7 @@ EOF
 final_sanity_check() {
     local issue_list=0
 
-    if [[ ! -x "$uhm_iptables_dest" ]]; then
+    if [[ ! -x "$fw_iptablesdest" ]]; then
         warn "[1/2] uhmiptables.sh is missing or not executable"
         warn "[2/2] ACL changes will not reach firewall -alert"
         (( issue_list++ )) || true
@@ -2553,7 +2553,7 @@ install_pydhcp() {
     [[ -r "${pydhcp_path}/pysetup.sh" ]] \
         || { err "[1/2] pysetup.sh not found in $pydhcp_path"; abort "[2/2] remove that directory and re-run -abort"; }
 
-    ( cd "$pydhcp_path" && PYDHCP_LAN_IFACE="$lan_iface" PYDHCP_SERVER_IP="$lan_ip" bash pysetup.sh "$action" ) \
+    ( cd "$pydhcp_path" && pydhcp_laniface="$lan_iface" pydhcp_serverip="$lan_ip" bash pysetup.sh "$action" ) \
         || { err "[1/2] pysetup.sh $action failed"; abort "[2/2] see ${pydhcp_path}/pysetup.log -abort"; }
 
     # Standalone updates preserve the inactive state of a stopped DHCP service.
@@ -2597,15 +2597,15 @@ install_apache2() {
 # ------------------------------------------------------------------------------
 
 confirm_install_replacements() {
-    local existing_config answer apache_php_ini
+    local existing_config answer apache_phpini
     local -a php_configs=()
     for existing_config in "$apache_ports" "$vhost_dest" "$sudoers_dest" "$logrotate_file" \
         /etc/logrotate.d/apache2 /etc/cron.d/uhm "$service_dest"; do
         [ ! -f "$existing_config" ] || existing_configs+=("$existing_config")
     done
-    for apache_php_ini in /etc/php/*/apache2/php.ini; do
-        [ -f "$apache_php_ini" ] || continue
-        php_configs+=("${apache_php_ini%/*}/conf.d/99-project-php-hardening.ini")
+    for apache_phpini in /etc/php/*/apache2/php.ini; do
+        [ -f "$apache_phpini" ] || continue
+        php_configs+=("${apache_phpini%/*}/conf.d/99-project-php-hardening.ini")
     done
     (( ${#existing_configs[@]} + ${#php_configs[@]} > 0 )) || return 0
     printf '%s\n' "Configuration targets:"
@@ -2620,16 +2620,16 @@ confirm_install_replacements() {
 
 do_install() {
     check_requirements install
-    local existing_config apache_ports_before=""
+    local existing_config apache_portsbefore=""
     local -a existing_configs=()
     confirm_install_replacements
     if [ -f "$apache_ports" ]; then
-        apache_ports_before=$(cksum < "$apache_ports") || abort "cannot read ports.conf -abort"
+        apache_portsbefore=$(cksum < "$apache_ports") || abort "cannot read ports.conf -abort"
     fi
 
-    lan_ip="${lan_cidr_answer%/*}"
+    lan_ip="${lan_cidranswer%/*}"
     info "WAN interface: $wan_iface"
-    info "LAN interface: $lan_iface ($lan_cidr_answer)"
+    info "LAN interface: $lan_iface ($lan_cidranswer)"
     local unifi_action=""
     if [ "$(dpkg-query -W -f='${db:Status-Status}' unifi 2>/dev/null)" = installed ] \
         || [[ -f /var/lib/uosserver/server.conf ]]; then
@@ -2651,17 +2651,17 @@ do_install() {
 
     local action
     check_pydhcp
-    if "$lan_change_requested"; then
-        apply_setup_lan "$lan_iface" "$lan_original_cidr" "$lan_cidr_answer" || exit 1
+    if "$lan_changerequested"; then
+        apply_setup_lan "$lan_iface" "$lan_originalcidr" "$lan_cidranswer" || exit 1
     else
-        check_static_lan "$lan_iface" "${lan_cidr_answer%/*}"
+        check_static_lan "$lan_iface" "${lan_cidranswer%/*}"
     fi
     install_pydhcp
     for existing_config in "${existing_configs[@]}"; do
         # PyDHCP may already have backed up this version while deploying WPAD.
-        if [ "$existing_config" = "$apache_ports" ] && [ -n "$apache_ports_before" ] \
+        if [ "$existing_config" = "$apache_ports" ] && [ -n "$apache_portsbefore" ] \
             && [ -f "$apache_ports.bak" ] \
-            && [ "$(cksum < "$apache_ports.bak")" = "$apache_ports_before" ]; then
+            && [ "$(cksum < "$apache_ports.bak")" = "$apache_portsbefore" ]; then
             continue
         fi
         [ -f "${existing_config}.bak" ] || cp -p -- "$existing_config" "${existing_config}.bak" \
@@ -2736,7 +2736,7 @@ EOF
         if (( unifi_rc != 0 )) \
             || { [ "$(dpkg-query -W -f='${db:Status-Status}' unifi 2>/dev/null)" != installed ] \
                 && [[ ! -f /var/lib/uosserver/server.conf ]]; }; then
-            abort "UniFi install incomplete; see ${unifisetup_tmp%/*}/unifisetup.log -abort"
+            abort "UniFi failed, see ${unifisetup_tmp%/*}/unifisetup.log -abort"
         fi
 
         echo ""
@@ -2746,15 +2746,15 @@ EOF
         echo ""
     fi
 
-    trap 'install_exit_code=$?; trap - EXIT; trap "" HUP INT TERM; (( install_exit_code != 0 )) && { warn "Installation failed, rolling back changes -alert"; perform_remove; }' EXIT
+    trap 'install_exitcode=$?; trap - EXIT; trap "" HUP INT TERM; (( install_exitcode != 0 )) && { warn "Installation failed, rolling back changes -alert"; perform_remove; }' EXIT
     trap 'exec >/dev/null 2>&1; exit 1' HUP
     trap 'exit 1' INT TERM
     install_apache2
 
-    local apache_php_ini
-    for apache_php_ini in /etc/php/*/apache2/php.ini; do
-        [ -f "$apache_php_ini" ] || continue
-        install_php_hardening "$apache_php_ini" || abort "cannot edit $apache_php_ini -abort"
+    local apache_phpini
+    for apache_phpini in /etc/php/*/apache2/php.ini; do
+        [ -f "$apache_phpini" ] || continue
+        install_php_hardening "$apache_phpini" || abort "cannot edit $apache_phpini -abort"
     done
 
     systemctl restart apache2 || abort "cannot restart apache2 -abort"
@@ -2823,8 +2823,8 @@ do_update() {
     # Wait for a running watchdog before copying files
     update_jobs+=(/etc/scr/serviceswatch.sh)
     update_target "$fw_dir" d700 root:root
-    if [ ! -e "$uhm_iptables_dest" ]; then
-        update_file "$repo_fw_iptables" "$uhm_iptables_dest" 750 root:root
+    if [ ! -e "$fw_iptablesdest" ]; then
+        update_file "$repo_fwiptables" "$fw_iptablesdest" 750 root:root
     fi
     if [ -d "$web_root" ]; then
         for file in index.html api.php aclview/index.php logview/index.php toolview/index.php fwview/index.php; do
@@ -2836,8 +2836,8 @@ do_update() {
             update_error "uhmweb: sudo check failed; not installed"
         update_target "$sudoers_dest" 440 root:root
     fi
-    if [ ! -e "$fw_conf_dest" ]; then
-        update_file "$repo_fw_conf" "$fw_conf_dest" 600 root:root
+    if [ ! -e "$fw_togglesdest" ]; then
+        update_file "$repo_fwtoggles" "$fw_togglesdest" 600 root:root
     fi
     update_target "$acl_dir" d700 root:root
     local acl_name
@@ -2848,10 +2848,10 @@ do_update() {
         fi
     done
     update_file "$repo_service" "$service_dest" 644 root:root
-    update_target "$uhm_log_file" 640 root:www-data
+    update_target "$uhm_logfile" 640 root:www-data
     update_target "$logrotate_file"
-    update_target "$update_cron_file"
-    update_target "${update_cron_file}.lock" 600
+    update_target "$update_cronfile"
+    update_target "${update_cronfile}.lock" 600
     if [ -d "$web_root" ]; then
         [ -f /etc/apache2/ports.conf ] && [ ! -L /etc/apache2/ports.conf ] \
             || update_error "ports.conf is missing or invalid"
@@ -2873,7 +2873,7 @@ do_update() {
         update_apache_port /etc/apache2/ports.conf "$vhost_dest" 127.0.0.1 "$web_port"
         apache2ctl configtest || update_error "Apache configuration invalid"
     fi
-    acl_prepare "$acl_mac_dir" 700 600
+    acl_prepare "$acl_macdir" 700 600
     acl_prepare "$acl_dir" 700 600 "$acl_dir/uhm-auth.txt" "$acl_dir/uhm-queue.txt" "$acl_dir/uhm-grace.txt"
     install_logrotate warn || update_error "cannot configure uhm log rotation"
     systemctl daemon-reload || update_error "cannot reload systemd configuration"
@@ -2899,7 +2899,7 @@ do_uninstall() {
     echo "- ${hotspot_dir}"
     echo "including uhm.env, ACL lists and YOUR uhmiptables.sh"
     echo "A backup is taken with ${uhmbk_script} before anything is removed"
-    echo "- ${uhm_log_file}, rotated logs"
+    echo "- ${uhm_logfile}, rotated logs"
     echo "- uhmhotspot.log and reload failure traces"
     echo "/etc/bak is NOT touched"
     echo "Package dependencies"
@@ -2996,8 +2996,8 @@ perform_remove() {
     for check_log in /var/log/uhmhotspot.log /var/log/uhmleases-failure.trace /var/log/uhmiptables-failure.trace; do
         [[ -f "$check_log" ]] && extra_logs+=("$check_log")
     done
-    if compgen -G "${uhm_log_file}*" >/dev/null || [[ ${#extra_logs[@]} -gt 0 ]]; then
-        rm -f -- "${uhm_log_file}" "${uhm_log_file}".* "${extra_logs[@]+"${extra_logs[@]}"}"
+    if compgen -G "${uhm_logfile}*" >/dev/null || [[ ${#extra_logs[@]} -gt 0 ]]; then
+        rm -f -- "${uhm_logfile}" "${uhm_logfile}".* "${extra_logs[@]+"${extra_logs[@]}"}"
         info "Logs removed"
     else
         info "No log files found"
@@ -3051,11 +3051,11 @@ do_status() {
 
     echo ""
     echo "=== Log ==="
-    if [[ -f "$uhm_log_file" ]]; then
-        echo "$uhm_log_file (last 10):"
-        tail -10 "$uhm_log_file" | sed 's/^/ /'
+    if [[ -f "$uhm_logfile" ]]; then
+        echo "$uhm_logfile (last 10):"
+        tail -10 "$uhm_logfile" | sed 's/^/ /'
     else
-        echo "$uhm_log_file not found"
+        echo "$uhm_logfile not found"
     fi
     echo ""
 }

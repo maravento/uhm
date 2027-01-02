@@ -134,17 +134,17 @@ pydhcp_env="/etc/pydhcp/pydhcp.env"
 uhm_env="/etc/uhm/uhm.env"
 env_specs=("$pydhcp_env root:pydhcpd 640" "$uhm_env root:root 600")
 for env_spec in "${env_specs[@]}"; do
-    read -r env_path env_owner_want env_perms_want <<< "$env_spec"
+    read -r env_path env_owner env_perms <<< "$env_spec"
     if [ ! -f "$env_path" ]; then
         log "ERROR: $(basename "$env_path") not found -abort"
         exit 1
     fi
-    env_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
-    env_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
-    if [[ "$env_owner" != "$env_owner_want" ]] \
-       || [[ "$env_perms" != "$env_perms_want" ]]; then
-        if chown "$env_owner_want" "$env_path" 2>/dev/null \
-           && chmod "$env_perms_want" "$env_path" 2>/dev/null; then
+    real_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
+    real_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
+    if [[ "$real_owner" != "$env_owner" ]] \
+       || [[ "$real_perms" != "$env_perms" ]]; then
+        if chown "$env_owner" "$env_path" 2>/dev/null \
+           && chmod "$env_perms" "$env_path" 2>/dev/null; then
             log "INFO: $(basename "$env_path") perms fixed -fixed"
         else
             log "ERROR: cannot fix $(basename "$env_path") perms -abort"
@@ -152,8 +152,8 @@ for env_spec in "${env_specs[@]}"; do
         fi
     fi
 done
-unset env_specs env_spec env_path env_owner_want env_perms_want
-unset env_owner env_perms
+unset env_specs env_spec env_path env_owner env_perms
+unset real_owner real_perms
 
 # LOAD_CONF
 # Read known key=value pairs from a config file, without sourcing it
@@ -302,9 +302,9 @@ do_login || exit 1
 # ------------------------------------------------------------------------------
 
 if [[ "$UNIFI_TYPE" == "classic" ]]; then
-    api_base_url="$UNIFI_CONTROLLER_URL/api/s/$UNIFI_SITE"
+    api_baseurl="$UNIFI_CONTROLLER_URL/api/s/$UNIFI_SITE"
 else
-    api_base_url="$UNIFI_CONTROLLER_URL/proxy/network/api/s/$UNIFI_SITE"
+    api_baseurl="$UNIFI_CONTROLLER_URL/proxy/network/api/s/$UNIFI_SITE"
 fi
 
 # Session headers reach curl through stdin, so they never appear in its argv.
@@ -319,7 +319,7 @@ api_get() {
         --connect-timeout 10 --max-time "$UHM_API_TIMEOUT_SECONDS" \
         -w "\n__CODE__:%{http_code}" \
         -H @- \
-        "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
+        "$api_baseurl/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
     http_code="${raw_response##*__CODE__:}"
     if [[ "$http_code" == "401" ]]; then
         log "INFO: session expired, re-authenticating" >&2
@@ -328,7 +328,7 @@ api_get() {
             --connect-timeout 10 --max-time "$UHM_API_TIMEOUT_SECONDS" \
             -w "\n__CODE__:%{http_code}" \
             -H @- \
-            "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
+            "$api_baseurl/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
     fi
     api_response="${raw_response%$'\n'__CODE__:*}"
 }
@@ -344,7 +344,7 @@ api_post() {
         -H @- \
         -H "Content-Type: application/json" \
         -d "$2" \
-        "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
+        "$api_baseurl/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
     http_code="${raw_response##*__CODE__:}"
     if [[ "$http_code" == "401" ]]; then
         log "INFO: session expired, re-authenticating" >&2
@@ -355,7 +355,7 @@ api_post() {
             -H @- \
             -H "Content-Type: application/json" \
             -d "$2" \
-            "$api_base_url/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
+            "$api_baseurl/$1" <<< $'X-CSRF-Token: '"$csrf_token"$'\nCookie: '"$session_cookie")
     fi
     api_rc=$(jq -r '.meta.rc // "error"' 2>/dev/null <<< "${raw_response%$'\n'__CODE__:*}")
 }
@@ -391,29 +391,29 @@ done
 unset endpoint_rc
 
 shopt -s nullglob
-uhm_mac_lists=("$ACL_PATH"/mac-*.txt)
+uhm_maclists=("$ACL_PATH"/mac-*.txt)
 shopt -u nullglob
-if (( ${#uhm_mac_lists[@]} == 0 )); then
+if (( ${#uhm_maclists[@]} == 0 )); then
     log "ERROR: no mac-*.txt in $ACL_PATH -abort"
     exit 1
 fi
-for check_file in "$UHM_MACAUTH" "${uhm_mac_lists[@]}"; do
+for check_file in "$UHM_MACAUTH" "${uhm_maclists[@]}"; do
     grep -qE '' "$check_file"
     if (( $? > 1 )); then
         log "ERROR: cannot read $check_file -abort"
         exit 1
     fi
 done
-unset uhm_mac_lists check_file
+unset uhm_maclists check_file
 
-while IFS=';' read -r acl_status auth_mac rest_of_line; do
+while IFS=';' read -r acl_status auth_mac line_rest; do
     [ "$acl_status" != "a" ] && continue
     if [ -z "$auth_mac" ]; then
         log "ERROR: malformed line in $UHM_MACAUTH -abort"
         exit 1
     fi
 done < "$UHM_MACAUTH"
-unset acl_status auth_mac rest_of_line
+unset acl_status auth_mac line_rest
 
 sta_count=$(echo "$sta_json" | jq '.data|length' 2>/dev/null)
 guest_count=$(echo "$guest_json" | jq '.data|length' 2>/dev/null)
@@ -549,13 +549,13 @@ interactive_forget_no_voucher() {
         return
     fi
 
-    local all_users_json
+    local users_json
     api_get "rest/user"
-    all_users_json="$api_response"
-    local all_users_rc
-    all_users_rc=$(echo "$all_users_json" | jq -r '.meta.rc // "error"' 2>/dev/null)
-    if [ "$all_users_rc" != "ok" ]; then
-        log "INFO: Could not fetch rest/user (rc=$all_users_rc) -skip"
+    users_json="$api_response"
+    local users_status
+    users_status=$(echo "$users_json" | jq -r '.meta.rc // "error"' 2>/dev/null)
+    if [ "$users_status" != "ok" ]; then
+        log "INFO: Could not fetch rest/user (rc=$users_status) -skip"
         return
     fi
 
@@ -572,7 +572,7 @@ interactive_forget_no_voucher() {
         | (.mac | ascii_downcase)
     ' 2>/dev/null | sort -u)
 
-    mapfile -t novoucher_macs < <(echo "$all_users_json" | jq -r '
+    mapfile -t novoucher_macs < <(echo "$users_json" | jq -r '
         .data[]
         | select(.is_guest == true)
         | (.mac | ascii_downcase)
@@ -592,10 +592,10 @@ interactive_forget_no_voucher() {
     echo ""
     for mac_addr in "${novoucher_macs[@]}"; do
         local client_name last_seen
-        client_name=$(echo "$all_users_json" | jq -r --arg m "$mac_addr" '
+        client_name=$(echo "$users_json" | jq -r --arg m "$mac_addr" '
             .data[] | select((.mac | ascii_downcase) == $m) | .hostname // "N/A"
         ' 2>/dev/null | head -1)
-        last_seen=$(echo "$all_users_json" | jq -r --arg m "$mac_addr" '
+        last_seen=$(echo "$users_json" | jq -r --arg m "$mac_addr" '
             .data[] | select((.mac | ascii_downcase) == $m)
             | if .last_seen then (.last_seen | localtime | strftime("%Y-%m-%d %H:%M:%S")) else "N/A" end
         ' 2>/dev/null | head -1)
@@ -923,7 +923,7 @@ interactive_revoke_by_code() {
         log "INFO: voucher $target_code not found, proceeding with cleanup"
     fi
 
-    local cleanup_failed=$delete_failed local_cleanup_done=0
+    local cleanup_failed=$delete_failed cleanup_localdone=0
     for mac_addr in "${all_macs[@]}"; do
         if [[ ! "$mac_addr" =~ $UH_MAC ]]; then
             log "WARNING: UniFi sent an invalid client MAC -alert"
@@ -971,13 +971,13 @@ interactive_revoke_by_code() {
             continue
         fi
         if remove_voucher_local_mac "$mac_addr" "$target_code"; then
-            local_cleanup_done=1
+            cleanup_localdone=1
         else
             cleanup_failed=1
         fi
     done
 
-    if (( local_cleanup_done )); then
+    if (( cleanup_localdone )); then
         log "INFO: invoking $UHM_RELOAD"
         # 75 means the reload found a lock busy and did no work: only a later
         # run is sure to process this change.
@@ -1033,9 +1033,9 @@ interactive_forget_flagged() {
         | select(.end != null and .end > $now)
         | select((.authorized_by // "none") != "voucher")
         | [(.mac|ascii_downcase), (.authorized_by//"none")] | join("\t")
-    ' 2>/dev/null | sort -u | while IFS=$'\t' read -r forget_mac rest_of_line; do
+    ' 2>/dev/null | sort -u | while IFS=$'\t' read -r forget_mac line_rest; do
         is_managed_mac "$forget_mac" && continue
-        printf '%s\t%s\n' "$forget_mac" "$rest_of_line"
+        printf '%s\t%s\n' "$forget_mac" "$line_rest"
     done)
 
     if [ ${#flagged_sessions[@]} -eq 0 ]; then

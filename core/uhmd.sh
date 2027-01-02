@@ -35,12 +35,12 @@ command -v awk >/dev/null 2>&1 || { echo "$(date '+%Y-%m-%d %H:%M:%S') ERROR: aw
 # LOGGING
 # Shared log with uhmreload.sh and uhmleases.sh
 log_file="/var/log/uhm.log"
-cycle_mark_file="/run/uhmd_cycle_mark"
+cycle_markfile="/run/uhmd_cycle_mark"
 cycle_active=0
 log() {
-    if (( cycle_active )) && [[ ! -e "$cycle_mark_file" ]]; then
+    if (( cycle_active )) && [[ ! -e "$cycle_markfile" ]]; then
         log_raw "INFO: uhmd cycle start"
-        : > "$cycle_mark_file" 2>/dev/null || true
+        : > "$cycle_markfile" 2>/dev/null || true
     fi
     log_raw "$@"
 }
@@ -107,8 +107,8 @@ voucher_cache=""
 voucher_count=0
 sessions_authorized=0
 revoked_total=0
-newly_authorized_macs=()
-kick_pending_macs=()
+mac_authorizedlist=()
+kick_pendingmacs=()
 declare -A revoked_sessions=()
 # Backend readiness tracking: the login endpoint can answer well before the
 # UniFi Network application's data endpoints (stat/voucher, stat/guest,
@@ -120,19 +120,19 @@ vouchers_ok=0
 guest_ok=0
 sta_ok=0
 backend_ready=0
-acl_snapshot_hotspot=""
-acl_snapshot_block=""
-acl_snapshot_queue=""
-acl_snapshot_grace=""
+acl_hotspotsnapshot=""
+acl_blocksnapshot=""
+acl_queuesnapshot=""
+acl_gracesnapshot=""
 reload_ok=0
 # mac-*.txt change watcher (see check_mac_lists_changed): independent of the
 # ACL snapshot/reload mechanism above -- its own baseline and its own pending
-# flag, never reusing uhm-queue.txt or the acl_snapshot_* machinery.
-mac_lists_hash_prev=""
-mac_lists_norm_prev=""
-mac_reload_pending=0
+# flag, never reusing uhm-queue.txt or the acl_*snapshot machinery.
+mac_listshash=""
+mac_listsnorm=""
+mac_reloadpending=0
 # Set when uhmreload.sh returns 75 (busy, no work done): next cycle retries.
-reload_busy_pending=0
+reload_busypending=0
 # Safety-net reload: forces UHM_RELOAD even without an ACL diff,
 # on this cadence, so idle networks still get grace->block promotion and the
 # firewall self-heals without depending on an external cron entry (see
@@ -144,9 +144,9 @@ reload_busy_pending=0
 # is measured from the moment a reload starts, not when it ends, so at the
 # floor the daemon still rests at least twice as long as the slowest reload
 # the timeouts allow. Every reload stops and starts pydhcpd.
-last_reload_epoch=0
+reload_lastepoch=0
 
-token_state_file="/run/uhmd_session"
+token_statefile="/run/uhmd_session"
 boot_mark="/run/uhmd_boot_reload"
 # MD5 of uhm-auth.txt as the last complete reload applied it
 auth_mark="/run/uhm_auth_applied"
@@ -264,7 +264,7 @@ cleanup_temp() {
     for temp_file in "${temp_files[@]+"${temp_files[@]}"}"; do
         rm -f "$temp_file" 2>/dev/null || true
     done
-    if (( cycle_active )) && [[ -e "$cycle_mark_file" ]]; then
+    if (( cycle_active )) && [[ -e "$cycle_markfile" ]]; then
         log_raw "INFO: uhmd cycle interrupted"
     fi
     if (( exit_code != 1 )) && declare -F log_raw &>/dev/null; then
@@ -348,17 +348,17 @@ pydhcp_env="/etc/pydhcp/pydhcp.env"
 uhm_env="/etc/uhm/uhm.env"
 env_specs=("$pydhcp_env root:pydhcpd 640" "$uhm_env root:root 600")
 for env_spec in "${env_specs[@]}"; do
-    read -r env_path env_owner_want env_perms_want <<< "$env_spec"
+    read -r env_path env_owner env_perms <<< "$env_spec"
     if [ ! -f "$env_path" ]; then
         log "ERROR: $(basename "$env_path") not found -abort"
         exit 1
     fi
-    env_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
-    env_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
-    if [[ "$env_owner" != "$env_owner_want" ]] \
-       || [[ "$env_perms" != "$env_perms_want" ]]; then
-        if chown "$env_owner_want" "$env_path" 2>/dev/null \
-           && chmod "$env_perms_want" "$env_path" 2>/dev/null; then
+    real_owner=$(stat -c '%U:%G' "$env_path" 2>/dev/null)
+    real_perms=$(stat -c '%a' "$env_path" 2>/dev/null)
+    if [[ "$real_owner" != "$env_owner" ]] \
+       || [[ "$real_perms" != "$env_perms" ]]; then
+        if chown "$env_owner" "$env_path" 2>/dev/null \
+           && chmod "$env_perms" "$env_path" 2>/dev/null; then
             log "INFO: $(basename "$env_path") perms fixed -fixed"
         else
             log "ERROR: cannot fix $(basename "$env_path") perms -abort"
@@ -366,8 +366,8 @@ for env_spec in "${env_specs[@]}"; do
         fi
     fi
 done
-unset env_specs env_spec env_path env_owner_want env_perms_want
-unset env_owner env_perms
+unset env_specs env_spec env_path env_owner env_perms
+unset real_owner real_perms
 
 # LOAD_CONF
 # Loads only known KEY=VALUE pairs from uhm_env instead of sourcing it,
@@ -421,7 +421,7 @@ elif ! [[ "$AUTHORIZED_LEASE_TIME" =~ $UH_UINT ]] \
      || [[ "$AUTHORIZED_LEASE_TIME" == 0 ]]; then
     key_errors+=("AUTHORIZED_LEASE_TIME invalid seconds")
 elif ! uh_fits "$AUTHORIZED_LEASE_TIME"; then
-    key_errors+=("AUTHORIZED_LEASE_TIME exceeds the Bash integer range")
+    key_errors+=("AUTHORIZED_LEASE_TIME too large")
 fi
 if (( ${#key_errors[@]} > 0 )); then
     for key_error in "${key_errors[@]}"; do
@@ -470,7 +470,7 @@ for env_key in POLL_INTERVAL UHM_LEASES_TIMEOUT_SECONDS \
     elif ! [[ "${!env_key}" =~ $UH_UINT ]] || [[ "${!env_key}" == 0 ]]; then
         key_errors+=("$env_key invalid seconds")
     elif ! uh_fits "${!env_key}"; then
-        key_errors+=("$env_key exceeds the Bash integer range")
+        key_errors+=("$env_key too large")
     fi
 done
 if ! grep -q "^STARTUP_GRACE_SECONDS=" "$uhm_env"; then
@@ -480,7 +480,7 @@ elif [[ -z "${STARTUP_GRACE_SECONDS:-}" ]]; then
 elif ! [[ "$STARTUP_GRACE_SECONDS" =~ $UH_UINT ]]; then
     key_errors+=("STARTUP_GRACE_SECONDS invalid seconds")
 elif ! uh_fits "$STARTUP_GRACE_SECONDS"; then
-    key_errors+=("STARTUP_GRACE_SECONDS exceeds the Bash integer range")
+    key_errors+=("STARTUP_GRACE_SECONDS too large")
 fi
 if ! grep -q "^UNIFI_TYPE=" "$uhm_env"; then
     key_errors+=("UNIFI_TYPE missing line")
@@ -514,18 +514,18 @@ mask_int=$(ip_to_int "$SERV_MASK")
 # Integer forms of the hotspot range, read by the guards below and by
 # assign_ip_and_hostname()
 if [[ "$UNIFI_HOTSPOT_ENABLED" == true ]]; then
-    hotspot_ini_int=$(ip_to_int "$UHM_INI_RANGE")
-    hotspot_end_int=$(ip_to_int "$UHM_END_RANGE")
+    hotspot_startint=$(ip_to_int "$UHM_INI_RANGE")
+    hotspot_endint=$(ip_to_int "$UHM_END_RANGE")
 
     # KEY GUARD
     # The hotspot range must be ordered and hold usable hosts of the subnet
-    if (( hotspot_ini_int > hotspot_end_int )); then
+    if (( hotspot_startint > hotspot_endint )); then
         log "ERROR: hotspot range reversed in $(basename "$uhm_env") -abort"
         exit 1
     fi
-    hotspot_network_int=$(( subnet_int & mask_int ))
-    hotspot_broadcast_int=$(( hotspot_network_int | (0xFFFFFFFF ^ mask_int) ))
-    if (( hotspot_ini_int <= hotspot_network_int || hotspot_end_int >= hotspot_broadcast_int )); then
+    hotspot_networkint=$(( subnet_int & mask_int ))
+    hotspot_broadcastint=$(( hotspot_networkint | (0xFFFFFFFF ^ mask_int) ))
+    if (( hotspot_startint <= hotspot_networkint || hotspot_endint >= hotspot_broadcastint )); then
         log "ERROR: hotspot range not usable in pydhcp.env subnet -abort"
         exit 1
     fi
@@ -591,7 +591,7 @@ verify_installation() {
 
 # UNIFI API
 # Login, session persistence and the GET/POST helpers
-# session_token and csrf_token are written to token_state_file after every
+# session_token and csrf_token are written to token_statefile after every
 # login and after every API response that rotates them. Because api_get and
 # api_post run inside $(...) subshells, variable updates inside those subshells
 # are lost when the subshell exits. Writing to a file sidesteps that: the next
@@ -617,14 +617,14 @@ session_cookie_name() {
 }
 
 save_session() {
-    ( umask 077; printf '%s\n%s\n' "$session_token" "$csrf_token" > "$token_state_file" ) 2>/dev/null || true
-    chmod 600 "$token_state_file" 2>/dev/null || true
+    ( umask 077; printf '%s\n%s\n' "$session_token" "$csrf_token" > "$token_statefile" ) 2>/dev/null || true
+    chmod 600 "$token_statefile" 2>/dev/null || true
 }
 
 load_session() {
-    [[ ! -f "$token_state_file" ]] && return
+    [[ ! -f "$token_statefile" ]] && return
     local session_tok csrf_tok
-    { IFS= read -r session_tok; IFS= read -r csrf_tok; } < "$token_state_file" 2>/dev/null || return
+    { IFS= read -r session_tok; IFS= read -r csrf_tok; } < "$token_statefile" 2>/dev/null || return
     [[ -n "$session_tok" ]] && session_token="$session_tok"
     [[ -n "$csrf_tok" ]] && csrf_token="$csrf_tok"
 }
@@ -870,10 +870,10 @@ assign_ip_and_hostname() {
     fi
 
     local candidate_int candidate_ip
-    for (( candidate_int=hotspot_ini_int; candidate_int<=hotspot_end_int; candidate_int++ )); do
+    for (( candidate_int=hotspot_startint; candidate_int<=hotspot_endint; candidate_int++ )); do
         candidate_ip=$(int_to_ip "$candidate_int")
         [[ -n "${used_ips[$candidate_ip]+x}" ]] && continue
-        echo "${candidate_ip};guest$(( candidate_int - hotspot_ini_int + 1 ))"
+        echo "${candidate_ip};guest$(( candidate_int - hotspot_startint + 1 ))"
         return 0
     done
     return 1
@@ -901,14 +901,14 @@ queue_lease_removal() {
 # MAC LIST WATCHER
 # Not a cycle step: flags a reload when a mac-*.txt changes
 # NOT one of the numbered cycle steps and NOT part of the ACL snapshot/reload
-# machinery above (acl_snapshot_*, uhm-queue.txt) -- deliberately separate, per
+# machinery above (acl_*snapshot, uhm-queue.txt) -- deliberately separate, per
 # the invariant that uhmd.sh never processes mac-*.txt content (only
 # uhmleases.sh does). This only fingerprints the files (combined md5sum of
 # path+content, so an add/remove/edit of any mac-*.txt all count) to detect
 # that *something* changed, with zero parsing of MACs/status.
 #
 # A change detected this cycle does NOT reload immediately -- it only sets
-# mac_reload_pending for check_and_reload_if_changed later in this cycle,
+# mac_reloadpending for check_and_reload_if_changed later in this cycle,
 # so it never causes a second, separate uhmreload.sh invocation in the same run
 # as one already triggered by the uhm-auth/blockdhcp/queue/uhm-grace diff.
 # Prints the raw hash of mac-*.txt and the hash of their content, which
@@ -932,12 +932,12 @@ check_mac_lists_changed() {
     local cur_hash cur_norm
     read -r cur_hash cur_norm < <(mac_lists_hashes)
 
-    if [[ -n "$mac_lists_hash_prev" && "$cur_hash" != "$mac_lists_hash_prev" ]]; then
-        mac_reload_pending=1
+    if [[ -n "$mac_listshash" && "$cur_hash" != "$mac_listshash" ]]; then
+        mac_reloadpending=1
         log "INFO: mac-*.txt changed, reload queued"
     fi
-    mac_lists_hash_prev="$cur_hash"
-    mac_lists_norm_prev="$cur_norm"
+    mac_listshash="$cur_hash"
+    mac_listsnorm="$cur_norm"
 }
 
 # MANAGED MAC CHECK
@@ -1400,7 +1400,7 @@ process_new_leases() {
                && ! is_managed_mac "$mac_addr" \
                && ! grep -qi "^a;${mac_addr};" "$ACL_BLOCK_FILE" 2>/dev/null; then
                 if [[ "$UNIFI_HOTSPOT_ENABLED" == false ]]; then
-                    acl_reload_pending=1
+                    acl_reloadpending=1
                     return 0
                 fi
                 if grep -qi "^a;${mac_addr};" "$UHM_MACAUTH" 2>/dev/null \
@@ -1457,16 +1457,16 @@ process_sessions() {
     # Single-pass voucher lookup: build an end_time -> voucher_code map once
     # instead of one `jq` call per session below. First vcode seen per
     # end_time wins, in case two vouchers share an end_time.
-    local -A voucher_by_end=()
+    local -A voucher_byend=()
     if [[ -n "$voucher_cache" ]]; then
         while IFS=$'\t' read -r end_epoch voucher_code; do
-            [[ -n "$end_epoch" && -z "${voucher_by_end[$end_epoch]+x}" ]] && voucher_by_end["$end_epoch"]="$voucher_code"
+            [[ -n "$end_epoch" && -z "${voucher_byend[$end_epoch]+x}" ]] && voucher_byend["$end_epoch"]="$voucher_code"
         done < <(echo "$voucher_cache" | jq -r '
             .data[] | [(.end_time|tostring), (.code // "")] | join("\t")
         ' 2>/dev/null || true)
     fi
 
-    while IFS='|' read -r mac_addr end_time api_authorized_by api_voucher_code; do
+    while IFS='|' read -r mac_addr end_time api_authorizedby api_vouchercode; do
         [[ -z "$mac_addr" || "$mac_addr" == "null" ]] && continue
         if ! [[ "$mac_addr" =~ $UH_MAC ]]; then
             log "INFO: UniFi sent an invalid MAC in stat/guest -skip"
@@ -1489,7 +1489,7 @@ process_sessions() {
         # duration that other grant chose and no voucher backs it.
         # authorized_by is stored on the session itself, so it stays valid
         # even after UniFi auto-purges the voucher on quota exhaustion.
-        [[ "$api_authorized_by" != "voucher" ]] && continue
+        [[ "$api_authorizedby" != "voucher" ]] && continue
 
         # Skip managed devices even for voucher sessions (see MANAGED MAC CHECK).
         is_managed_mac "$mac_addr" && continue
@@ -1524,25 +1524,25 @@ process_sessions() {
         fi
 
         local assigned_ip="" assigned_hostname=""
-        local ip_and_host
-        if ! ip_and_host=$(assign_ip_and_hostname); then
+        local client_iphost
+        if ! client_iphost=$(assign_ip_and_hostname); then
             log "INFO: range exhausted for $mac_addr -skip"
             continue
         fi
-        assigned_ip=$(echo "$ip_and_host" | cut -d';' -f1)
-        assigned_hostname=$(echo "$ip_and_host" | cut -d';' -f2)
+        assigned_ip=$(echo "$client_iphost" | cut -d';' -f1)
+        assigned_hostname=$(echo "$client_iphost" | cut -d';' -f2)
 
         local voucher_code
-        if [[ -n "$api_voucher_code" && "$api_voucher_code" != "null" ]]; then
-            voucher_code="$api_voucher_code"
+        if [[ -n "$api_vouchercode" && "$api_vouchercode" != "null" ]]; then
+            voucher_code="$api_vouchercode"
         else
-            voucher_code="${voucher_by_end[$end_time]:-}"
+            voucher_code="${voucher_byend[$end_time]:-}"
         fi
         voucher_code=$(printf '%s' "$voucher_code" | tr -cd 'A-Za-z0-9._-')
         # Plain "guestN" (no "-code" suffix) is written whenever voucher_code
         # ends up empty here -- not just from the length guard below.
         # voucher_code is empty when neither source above had it: the API
-        # didn't return api_voucher_code AND voucher_by_end[$end_time] had
+        # didn't return api_vouchercode AND voucher_byend[$end_time] had
         # no match, which happens whenever voucher_cache was empty for this
         # cycle (load_all_vouchers() failed, e.g. stat/voucher not yet ready
         # right after a restart -- see the startup grace loop in main()).
@@ -1566,7 +1566,7 @@ process_sessions() {
         # New fixed-address assignment (not a renewal) -- this MAC needs to be
         # kicked off the AP once the reload below applies the new IP, so it
         # reconnects with a clean DHCP DISCOVER instead of racing its old lease.
-        newly_authorized_macs+=("$mac_addr")
+        mac_authorizedlist+=("$mac_addr")
 
     done < <(echo "$sessions_data" | jq -r '
         .data[]
@@ -1604,7 +1604,7 @@ revoke_unauthorized() {
     done
 
     local revoked_count=0
-    local macs_to_revoke=()
+    local mac_revokelist=()
 
     while IFS=';' read -r acl_status mac_addr client_ip client_name end_time _ || [[ -n "$acl_status" ]]; do
         [[ "$acl_status" != "a" ]] && continue
@@ -1616,20 +1616,20 @@ revoke_unauthorized() {
         # away can still see a stale authorized=false and revoke what was
         # just granted, only to re-authorize and kick it again next cycle.
         local mac_lc="${mac_addr,,}" newly_mac skip_revoke=0
-        for newly_mac in "${newly_authorized_macs[@]+"${newly_authorized_macs[@]}"}"; do
+        for newly_mac in "${mac_authorizedlist[@]+"${mac_authorizedlist[@]}"}"; do
             [[ "${newly_mac,,}" == "$mac_lc" ]] && { skip_revoke=1; break; }
         done
         (( skip_revoke )) && continue
 
         local is_authorized="${sta_authorized[$mac_lc]:-}"
         if [[ "$is_authorized" == "false" ]]; then
-            macs_to_revoke+=("$mac_addr")
+            mac_revokelist+=("$mac_addr")
             revoked_sessions["$mac_lc"]="$end_time"
         fi
     done < "$UHM_MACAUTH"
 
     local mac_addr
-    for mac_addr in "${macs_to_revoke[@]+"${macs_to_revoke[@]}"}"; do
+    for mac_addr in "${mac_revokelist[@]+"${mac_revokelist[@]}"}"; do
         [[ -z "$mac_addr" ]] && continue
         if [[ ! "$mac_addr" =~ $UH_MAC ]]; then
             log "WARNING: bad MAC '$mac_addr' -alert"
@@ -1658,15 +1658,15 @@ revoke_unauthorized() {
 snapshot_acls() {
     local cur_auth
     cur_auth=$(md5sum "$UHM_MACAUTH" 2>/dev/null | awk '{print $1}')
-    if [[ "$UNIFI_HOTSPOT_ENABLED" == false || -z "$acl_snapshot_hotspot" \
+    if [[ "$UNIFI_HOTSPOT_ENABLED" == false || -z "$acl_hotspotsnapshot" \
           || "$cur_auth" == "$(cat "$auth_mark" 2>/dev/null)" ]]; then
-        acl_snapshot_hotspot="$cur_auth"
+        acl_hotspotsnapshot="$cur_auth"
     fi
-    if [[ -z "$acl_snapshot_block" ]]; then
-        acl_snapshot_block=$(md5sum "$ACL_BLOCK_FILE" 2>/dev/null | awk '{print $1}')
+    if [[ -z "$acl_blocksnapshot" ]]; then
+        acl_blocksnapshot=$(md5sum "$ACL_BLOCK_FILE" 2>/dev/null | awk '{print $1}')
     fi
-    acl_snapshot_queue=$(md5sum "$UHM_QUEUE" 2>/dev/null | awk '{print $1}')
-    acl_snapshot_grace=$(md5sum "$UHM_GRACE" 2>/dev/null | awk '{print $1}')
+    acl_queuesnapshot=$(md5sum "$UHM_QUEUE" 2>/dev/null | awk '{print $1}')
+    acl_gracesnapshot=$(md5sum "$UHM_GRACE" 2>/dev/null | awk '{print $1}')
 }
 
 # STEP 9: RELOAD IF CHANGED
@@ -1681,50 +1681,50 @@ check_and_reload_if_changed() {
     cur_queue=$(md5sum "$UHM_QUEUE" 2>/dev/null | awk '{print $1}')
     cur_grace=$(md5sum "$UHM_GRACE" 2>/dev/null | awk '{print $1}')
 
-    [[ "$cur_hotspot" != "$acl_snapshot_hotspot" || "$cur_block" != "$acl_snapshot_block" || \
-       "$cur_queue" != "$acl_snapshot_queue" || "$cur_grace" != "$acl_snapshot_grace" ]] \
+    [[ "$cur_hotspot" != "$acl_hotspotsnapshot" || "$cur_block" != "$acl_blocksnapshot" || \
+       "$cur_queue" != "$acl_queuesnapshot" || "$cur_grace" != "$acl_gracesnapshot" ]] \
         && acl_changed=1
 
     # mac-*.txt change detected last cycle by check_mac_lists_changed (an
     # independent watcher, see above) folds into this same single reload
     # decision -- never a separate uhmreload.sh invocation of its own.
-    if (( ${acl_reload_pending:-0} )); then
+    if (( ${acl_reloadpending:-0} )); then
         acl_changed=1
     fi
-    local reload_busy_retry=0
-    if (( reload_busy_pending == 1 )); then
+    local reload_busyretry=0
+    if (( reload_busypending == 1 )); then
         acl_changed=1
-        reload_busy_retry=1
+        reload_busyretry=1
     fi
-    local mac_reload_triggered=0
-    if (( mac_reload_pending == 1 )); then
+    local mac_reloadtriggered=0
+    if (( mac_reloadpending == 1 )); then
         acl_changed=1
-        mac_reload_triggered=1
+        mac_reloadtriggered=1
     fi
 
     now_epoch=$(date +%s)
-    since_last=$(( now_epoch - last_reload_epoch ))
+    since_last=$(( now_epoch - reload_lastepoch ))
 
     if (( acl_changed == 0 && since_last < RELOAD_SAFETY_INTERVAL_SECONDS )); then
         return 1
     fi
 
     if (( acl_changed == 1 )); then
-        [[ "$cur_hotspot" != "$acl_snapshot_hotspot" ]] && log "INFO: uhm-auth.txt changed"
-        [[ "$cur_block" != "$acl_snapshot_block" ]] && log "INFO: blockdhcp.txt changed"
-        [[ "$cur_queue" != "$acl_snapshot_queue" ]] && log "INFO: lease removal queue changed"
-        [[ "$cur_grace" != "$acl_snapshot_grace" ]] && log "INFO: uhm-grace.txt changed"
-        (( mac_reload_triggered )) && log "INFO: mac-*.txt changed, reloading now"
-        (( reload_busy_retry )) && log "INFO: retrying busy reload"
+        [[ "$cur_hotspot" != "$acl_hotspotsnapshot" ]] && log "INFO: uhm-auth.txt changed"
+        [[ "$cur_block" != "$acl_blocksnapshot" ]] && log "INFO: blockdhcp.txt changed"
+        [[ "$cur_queue" != "$acl_queuesnapshot" ]] && log "INFO: lease removal queue changed"
+        [[ "$cur_grace" != "$acl_gracesnapshot" ]] && log "INFO: uhm-grace.txt changed"
+        (( mac_reloadtriggered )) && log "INFO: mac-*.txt changed, reloading now"
+        (( reload_busyretry )) && log "INFO: retrying busy reload"
     else
         log "INFO: no reload in ${RELOAD_SAFETY_INTERVAL_SECONDS}s, forcing safety-net reload"
     fi
 
-    acl_snapshot_hotspot="$cur_hotspot"
-    acl_snapshot_block="$cur_block"
-    mac_reload_pending=0
-    reload_busy_pending=0
-    acl_reload_pending=0
+    acl_hotspotsnapshot="$cur_hotspot"
+    acl_blocksnapshot="$cur_block"
+    mac_reloadpending=0
+    reload_busypending=0
+    acl_reloadpending=0
 
     reload_ok=0
     if ensure_executable "${UHM_RELOAD:-}" "UHM_RELOAD" 750; then
@@ -1735,16 +1735,16 @@ check_and_reload_if_changed() {
         flock -u 201 2>/dev/null || log "INFO: failed to release cycle lock -skip"
         if "$UHM_RELOAD" >/dev/null 2>>"$log_file"; then
             reload_ok=1
-            acl_snapshot_block=$(md5sum "$ACL_BLOCK_FILE" 2>/dev/null | awk '{print $1}')
-            last_reload_epoch=$now_epoch
+            acl_blocksnapshot=$(md5sum "$ACL_BLOCK_FILE" 2>/dev/null | awk '{print $1}')
+            reload_lastepoch=$now_epoch
             # Same content after the reload: the change is uhmleases.sh normalizing
             local cur_hash cur_norm
             read -r cur_hash cur_norm < <(mac_lists_hashes)
-            [[ "$cur_norm" == "$mac_lists_norm_prev" ]] && mac_lists_hash_prev="$cur_hash"
+            [[ "$cur_norm" == "$mac_listsnorm" ]] && mac_listshash="$cur_hash"
         else
             exit_code=$?
             if (( exit_code == 75 )); then
-                reload_busy_pending=1
+                reload_busypending=1
                 log "INFO: uhmreload busy, retrying next cycle -skip"
                 flock -n 201 || log "INFO: cycle lock not reacquired after reload -skip"
                 return 0
@@ -1757,7 +1757,7 @@ check_and_reload_if_changed() {
             # trace file -- every single cycle instead of backing off to the
             # safety-net cadence. ACL-change-triggered reloads are unaffected:
             # they fire on the next real diff, not on this timer.
-            last_reload_epoch=$now_epoch
+            reload_lastepoch=$now_epoch
             log "WARNING: uhmreload failed (code $exit_code), back off -alert"
         fi
         flock -n 201 || log "INFO: cycle lock not reacquired after reload -skip"
@@ -1783,7 +1783,7 @@ kick_newly_authorized() {
     local sta_data="$1"
     local mac_addr kick_url http_code on_sta exit_code
     exit_code=$(echo "$sta_data" | jq -r '.meta.rc // empty' 2>/dev/null || true)
-    for mac_addr in "${kick_pending_macs[@]}"; do
+    for mac_addr in "${kick_pendingmacs[@]}"; do
         grep -qi "^a;${mac_addr};" "$UHM_MACAUTH" || continue
         if is_managed_mac "$mac_addr"; then
             log "WARNING: No kick: $mac_addr in mac-*.txt -alert"
@@ -1814,7 +1814,7 @@ kick_newly_authorized() {
 # HOTSPOT CYCLE
 # Runs the ten steps above in order, under the cycle lock
 run_cycle() {
-    rm -f "$cycle_mark_file" 2>/dev/null || true
+    rm -f "$cycle_markfile" 2>/dev/null || true
 
     if ! flock -n 201; then
         log "INFO: cycle lock held unexpectedly -skip"
@@ -1838,7 +1838,7 @@ run_cycle() {
 
     sessions_authorized=0
     revoked_total=0
-    newly_authorized_macs=()
+    mac_authorizedlist=()
 
     check_malformed_lines
 
@@ -1852,7 +1852,7 @@ run_cycle() {
     sort_acl_files
     if ! clean_expired_macs && ! recover_uhm_expiry "$UHM_MACAUTH" "$UHM_QUEUE"; then
         log "WARNING: $(uhm_expiry_recovery_message "$UHM_MACAUTH") -alert"
-        acl_reload_pending=1
+        acl_reloadpending=1
         flock -u 201
         return 1
     fi
@@ -1896,8 +1896,8 @@ run_cycle() {
     # logging it unconditionally at POLL_INTERVAL cadence (default 20s) drowns
     # the log in identical lines during idle periods.
     local kick_mac
-    for kick_mac in "${newly_authorized_macs[@]+"${newly_authorized_macs[@]}"}"; do
-        [[ " ${kick_pending_macs[*]} " == *" $kick_mac "* ]] || kick_pending_macs+=("$kick_mac")
+    for kick_mac in "${mac_authorizedlist[@]+"${mac_authorizedlist[@]}"}"; do
+        [[ " ${kick_pendingmacs[*]} " == *" $kick_mac "* ]] || kick_pendingmacs+=("$kick_mac")
     done
     if check_and_reload_if_changed; then
         local authorized_total grace_total
@@ -1907,9 +1907,9 @@ run_cycle() {
         grace_total=$(( ${grace_total:-0} + 0 ))
         log "INFO: vouchers=$voucher_count|auth=$authorized_total|grace=$grace_total|newauth=$sessions_authorized|revoked=$revoked_total"
 
-        if [[ "$reload_ok" == "1" && ${#kick_pending_macs[@]} -gt 0 ]]; then
+        if [[ "$reload_ok" == "1" && ${#kick_pendingmacs[@]} -gt 0 ]]; then
             kick_newly_authorized "$sta_data"
-            kick_pending_macs=()
+            kick_pendingmacs=()
         fi
     fi
 
@@ -1985,17 +1985,17 @@ boot_reload() {
     # Force one reload here, on every daemon start, regardless of ACL state.
     if ensure_executable "${UHM_RELOAD:-}" "UHM_RELOAD" 750; then
         log "INFO: startup, invoking uhmreload"
-        local startup_reload_rc=0
-        "$UHM_RELOAD" >/dev/null 2>>"$log_file" || startup_reload_rc=$?
-        if (( startup_reload_rc == 0 )); then
-            last_reload_epoch=$(date +%s)
+        local startup_reloadstatus=0
+        "$UHM_RELOAD" >/dev/null 2>>"$log_file" || startup_reloadstatus=$?
+        if (( startup_reloadstatus == 0 )); then
+            reload_lastepoch=$(date +%s)
             sha256sum < "$UHM_MACAUTH" > "$boot_mark"
-        elif (( startup_reload_rc == 75 )); then
-            reload_busy_pending=1
+        elif (( startup_reloadstatus == 75 )); then
+            reload_busypending=1
             log "INFO: uhmreload busy, retrying next cycle -skip"
         else
-            log "WARNING: Boot reload failed (exit $startup_reload_rc), check uhm.log -alert"
-            last_reload_epoch=$(date +%s)
+            log "WARNING: Boot reload failed (exit $startup_reloadstatus), check uhm.log -alert"
+            reload_lastepoch=$(date +%s)
         fi
     else
         log "ERROR: UHM_RELOAD file missing or invalid -abort"
@@ -2083,7 +2083,7 @@ main() {
     while true; do
         cycle_active=1
         run_cycle
-        if [[ -e "$cycle_mark_file" ]]; then
+        if [[ -e "$cycle_markfile" ]]; then
             log_raw "INFO: uhmd cycle end"
         fi
         cycle_active=0
